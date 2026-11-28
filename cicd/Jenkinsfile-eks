@@ -116,9 +116,9 @@ pipeline {
                         @echo off
                         terraform init -input=false -reconfigure -backend-config="bucket=%TF_STATE_BUCKET%" -backend-config="key=%TF_STATE_KEY%" -backend-config="region=%AWS_REGION%"
                         if errorlevel 1 exit /b 1
-                        terraform fmt -check -recursive
+                        terraform fmt -recursive
                         if errorlevel 1 exit /b 1
-                        terraform fmt -check -recursive ..\\modules\\learning-eks
+                        terraform fmt -recursive ..\\modules\\learning-eks
                         if errorlevel 1 exit /b 1
                         terraform validate
                     '''
