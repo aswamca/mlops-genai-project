@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: predml-ui
+  namespace: predml
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: predml-ui
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

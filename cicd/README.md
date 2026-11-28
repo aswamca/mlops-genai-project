@@ -335,6 +335,19 @@ agent {
 - [`Jenkinsfile.terraform`](./Jenkinsfile.terraform): validates, plans,
   applies, or destroys Terraform infrastructure, and registers the four
   SageMaker pipeline definitions after `apply`.
+- [`Jenkinsfile-eks`](./Jenkinsfile-eks): provisions the separate public-IP
+  restricted EKS learning stack, builds AWS-compatible API and GUI images,
+  installs the AWS Load Balancer Controller, deploys Kubernetes manifests,
+  creates the Route 53 alias, and can destroy only that stack.
+
+The EKS pipeline requires Jenkins credentials `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, and `AWS_ACCOUNT_ID`. Its Windows agent must have
+Terraform, AWS CLI, kubectl, and Docker Desktop available. The job downloads a
+pinned Helm release and verifies its SHA-256 before use. For each deploy or
+destroy run, supply the public IPv4 `/32`, application hostname, hosted-zone
+ID, and globally unique Cognito domain prefix. The Terraform root reads the
+existing SageMaker/S3/API-ECR outputs from the original state key and stores
+the new EKS stack at a separate state key.
 
 ### Jenkins pipeline setup
 

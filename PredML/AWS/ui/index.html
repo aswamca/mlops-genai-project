@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PredML Cost Forecaster</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f3f6fb; }
+    body { margin: 0; }
+    header { padding: 1.5rem max(1.25rem, calc((100% - 960px) / 2)); background: #152b4a; color: #fff; }
+    main { max-width: 960px; margin: 2rem auto; padding: 0 1.25rem; }
+    section { margin: 1rem 0; padding: 1.5rem; border: 1px solid #d5deeb; border-radius: 12px; background: #fff; }
+    h1, h2 { margin-top: 0; }
+    .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; }
+    label { display: grid; gap: .4rem; font-weight: 600; }
+    input, select, button { min-height: 2.6rem; padding: .5rem .7rem; border: 1px solid #aebbd0; border-radius: 6px; font: inherit; }
+    button { margin-top: 1rem; border: 0; background: #175cd3; color: #fff; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    pre { overflow: auto; padding: 1rem; border-radius: 6px; background: #101828; color: #e6edf7; white-space: pre-wrap; }
+    .hint { color: #52627a; }
+    .error { color: #b42318; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>PredML Cost Forecaster</h1>
+    <div>Realtime prediction and forecast</div>
+  </header>
+  <main>
+    <p class="hint">Access is restricted to the public IP configured for this learning environment.</p>
+    <section>
+      <h2>Predict cost</h2>
+      <form id="predict-form">
+        <div class="fields">
+          <label>Product ID<input name="product_id" value="PRD001" required></label>
+          <label>Region
+            <select name="region">
+              <option>NA</option><option>EU</option><option>APAC</option><option>LATAM</option>
+            </select>
+          </label>
+          <label>Sales<input name="sales" type="number" min="0" step="any" value="190000" required></label>
+        </div>
+        <button type="submit">Run prediction</button>
+      </form>
+    </section>
+    <section>
+      <h2>Forecast</h2>
+      <form id="forecast-form">
+        <div class="fields">
+          <label>Frequency
+            <select name="frequency">
+              <option>daily</option><option>weekly</option><option>monthly</option>
+              <option>quarterly</option><option>half</option><option>yearly</option>
+            </select>
+          </label>
+          <label>Start date<input name="start" type="date" required></label>
+          <label>End date<input name="end" type="date" required></label>
+        </div>
+        <button type="submit">Run forecast</button>
+      </form>
+    </section>
+    <section>
+      <h2>Result</h2>
+      <div id="status" role="status" aria-live="polite">Ready.</div>
+      <pre id="result">Submit a prediction or forecast to see the response.</pre>
+    </section>
+  </main>
+  <script>
+    const statusBox = document.querySelector("#status");
+    const resultBox = document.querySelector("#result");
+
+    async function submitForm(form, path, makePayload) {
+      const button = form.querySelector("button");
+      button.disabled = true;
+      statusBox.textContent = "Request in progress…";
+      statusBox.className = "";
+      try {
+        const response = await fetch(`/api/${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(makePayload(new FormData(form)))
+        });
+        const payload = await response.json();
+        resultBox.textContent = JSON.stringify(payload, null, 2);
+        if (!response.ok) {
+          statusBox.textContent = `Request failed (${response.status}).`;
+          statusBox.className = "error";
+        } else {
+          statusBox.textContent = "Request completed.";
+        }
+      } catch (error) {
+        statusBox.textContent = "Could not reach the API.";
+        statusBox.className = "error";
+        resultBox.textContent = String(error);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    document.querySelector("#predict-form").addEventListener("submit", event => {
+      event.preventDefault();
+      submitForm(event.currentTarget, "predict", form => ({
+        product_id: form.get("product_id"),
+        region: form.get("region"),
+        sales: Number(form.get("sales"))
+      }));
+    });
+
+    document.querySelector("#forecast-form").addEventListener("submit", event => {
+      event.preventDefault();
+      submitForm(event.currentTarget, "forecast", form => ({
+        frequency: form.get("frequency"),
+        start: form.get("start"),
+        end: form.get("end")
+      }));
+    });
+  </script>
+</body>
+</html>

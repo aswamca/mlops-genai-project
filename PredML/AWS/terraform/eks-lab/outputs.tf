@@ -1,0 +1,89 @@
+output "cluster_name" {
+  description = "Learning EKS cluster name."
+  value       = module.eks.cluster_name
+}
+
+output "cluster_endpoint" {
+  description = "Kubernetes API endpoint."
+  value       = module.eks.cluster_endpoint
+}
+
+output "vpc_id" {
+  description = "Learning VPC ID."
+  value       = module.networking.vpc_id
+}
+
+output "public_subnet_ids" {
+  description = "Public subnets used by the internet-facing ALB."
+  value       = module.networking.public_subnet_ids
+}
+
+output "private_subnet_ids" {
+  description = "Private EKS node subnets."
+  value       = module.networking.private_subnet_ids
+}
+
+output "nat_gateway_id" {
+  description = "Single zonal NAT Gateway ID."
+  value       = module.networking.nat_gateway_id
+}
+
+output "api_image_repository_uri" {
+  description = "Existing API ECR repository URI; the deployment pipeline pushes a new AWS-ready tag here."
+  value       = local.api_repo_uri
+}
+
+output "ui_image_repository_uri" {
+  description = "Terraform-managed UI ECR repository URI."
+  value       = aws_ecr_repository.ui.repository_url
+}
+
+output "api_pod_role_arn" {
+  description = "IRSA role ARN used by the API pod for S3 and SageMaker MLflow access."
+  value       = module.iam_irsa.api_role_arn
+}
+
+output "load_balancer_controller_role_arn" {
+  description = "IRSA role ARN for AWS Load Balancer Controller."
+  value       = module.iam_irsa.load_balancer_controller_role_arn
+}
+
+output "certificate_arn" {
+  description = "DNS-validated ACM certificate ARN."
+  value       = aws_acm_certificate_validation.app.certificate_arn
+}
+
+output "mlflow_tracking_server_arn" {
+  description = "Existing SageMaker MLflow tracking server ARN."
+  value       = local.mlflow_arn
+}
+
+output "s3_bucket_name" {
+  description = "Existing PredML data and artifact bucket."
+  value       = local.bucket_name
+}
+
+output "app_url" {
+  description = "Application HTTPS URL."
+  value       = "https://${var.app_hostname}"
+}
+
+output "cognito_user_pool_id" {
+  description = "Cognito user pool ID used by the ALB authenticate action."
+  value       = module.cognito.user_pool_id
+}
+
+output "cognito_user_pool_arn" {
+  description = "Cognito user pool ARN used by the ALB authenticate action."
+  value       = module.cognito.user_pool_arn
+}
+
+output "cognito_app_client_id" {
+  description = "Cognito app client ID used by the ALB authenticate action."
+  value       = module.cognito.app_client_id
+}
+
+output "cognito_domain" {
+  description = "Cognito hosted-UI domain prefix."
+  value       = module.cognito.domain
+}

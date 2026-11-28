@@ -663,6 +663,32 @@ keeps batch and realtime inference aligned to the same promoted model version.
 
 ### Manual realtime inference deployment with a GUI on EKS
 
+#### Developer and Ops model workflow
+
+MLflow remains the experiment-tracking and developer model workflow. A
+production model is traceable in both MLflow and SageMaker Model Registry:
+the SageMaker package metadata records its MLflow model version, while the
+SageMaker package has its own independent version number.
+
+- Developers can continue using MLflow-based workflows to experiment with
+  models and run batch or realtime inference.
+- Ops users will use the AWS-hosted UI and do not need direct MLflow access.
+- The target Ops realtime flow is UI -> FastAPI on EKS -> SageMaker real-time
+  endpoint, where the endpoint serves an approved SageMaker Model Registry
+  package.
+- The target Ops batch flow is UI -> SageMaker batch pipeline, using an
+  approved SageMaker model package/version rather than resolving the MLflow
+  champion.
+
+This is the target architecture, not the current runtime behavior. The
+current FastAPI and batch inference implementations load the MLflow champion.
+Approval-triggered endpoint deployment, Ops UI integration, and batch
+inference using a SageMaker package have not been implemented yet. EKS/UI
+infrastructure will be added to Terraform in a later phase; the current
+Terraform pipeline does not provision the EKS cluster, GUI, ALB, or Route 53
+records. The following steps are a manual deployment guide while that work is
+planned.
+
 The realtime API exposes these endpoints:
 
 ```text
@@ -671,30 +697,124 @@ POST /predict
 POST /forecast
 ```
 
-The API listens on port `8000`. The GUI can call the API through the ALB
-hostname or through a Route 53 name. Deploy the GUI as a separate frontend
-service in the same EKS cluster, or host it separately and allow its origin in
-the API's CORS configuration before exposing it publicly.
+The API listens on port `8000`. This README includes two access patterns:
 
-The following is the recommended manual AWS Console order after a champion
-model has been promoted.
+- The **learning lab** uses an internet-facing ALB restricted to your current
+  public IP, so you can access it from your laptop without a VPN. It is still
+  internet-facing and does not create a company intranet.
+- The **company reference** uses an internal ALB and requires private company
+  network connectivity to the VPC.
 
-#### 1. Build and push the realtime API image
+##### Learning-lab request and network flow
 
-Run the batch Jenkins job, or build the API image locally from the repository
-root and push it to the `predml-api` ECR repository:
+For the no-VPN learning lab, the user-facing request does **not** pass through
+the NAT Gateway. The ALB receives inbound HTTPS through the Internet Gateway;
+the NAT Gateway is for outbound connections initiated from private subnets.
 
-```powershell
-docker build -t predml-api:<tag> -f .\PredML\docker\api.Dockerfile .\PredML
-docker tag predml-api:<tag> <account-id>.dkr.ecr.<region>.amazonaws.com/predml-api:<tag>
-docker push <account-id>.dkr.ecr.<region>.amazonaws.com/predml-api:<tag>
+```text
+Browser on your laptop
+    | HTTPS to predml.yourdomain.com
+    v
+Public DNS record
+    v
+Internet Gateway
+    v
+Internet-facing ALB in the public subnets
+    | HTTPS listener presents the ACM certificate
+    | optional Cognito sign-in, then forwards the request
+    v
+GUI Service (ClusterIP) -> GUI pod in EKS private subnets
+    | /api request inside the cluster
+    v
+API Service (ClusterIP) -> FastAPI pod in EKS private subnets
+    v
+Response returns through the ALB to the browser
 ```
 
-Use an immutable tag rather than `latest` for the EKS deployment. The
-`predml-api` repository is created by Terraform. Confirm that the EKS worker
+The ALB terminates HTTPS using the ACM certificate and forwards traffic to
+healthy EKS pod targets; ACM issues/manages the certificate but does not route
+requests. The ALB security group should allow HTTPS only from your current
+public IP (`/32`), and the target security groups should allow traffic from
+the ALB security group. The GUI can call the API through its in-cluster
+`ClusterIP` service, so the API does not need a public endpoint.
+
+Outbound traffic is a separate path:
+
+```text
+EKS node or pod in a private subnet
+    -> private route table (0.0.0.0/0)
+    -> NAT Gateway in a public subnet
+    -> public route table
+    -> Internet Gateway
+    -> outbound destination (for example, ECR/S3 or an external AWS endpoint)
+```
+
+This NAT route lets private workloads initiate outbound connections without
+public IP addresses. It is not an inbound path to the GUI or API. In the
+company reference architecture, the ALB is **internal** and users reach it
+over company private connectivity instead of through the Internet Gateway.
+
+The following steps describe the company-style private deployment. If you
+are doing the no-VPN learning lab from your laptop, use the
+**Learning lab: IP-restricted public ALB, no VPN** runbook later in this
+README instead.
+
+#### 1. Use the existing realtime API image
+
+The realtime API image is already published to the Terraform-created
+`predml-api` ECR repository by the Jenkins image pipeline. Deploy the existing
+immutable `predml-api:<build-number>` tag; do not create another repository or
+push another image for the EKS setup. Build and push a new tag with
+`BUILD_TARGET=api` only when the API code changes. Confirm that the EKS worker
 node role or pod identity can pull from this ECR repository.
 
 #### 2. Prepare the EKS cluster
+
+Use the following private-access design:
+
+1. Create a dedicated VPC with at least two private subnets across Availability
+   Zones for EKS nodes and the internal Application Load Balancer (ALB).
+   Keep worker nodes in private subnets. Do not expose the application through
+   public IP addresses.
+2. Make the VPC reachable from the company intranet using the organization's
+   existing private network connectivity, such as Direct Connect. End users
+   do not need individual AWS Client VPN
+   access. Keep the EKS API private where possible; allow administration only
+   from the approved corporate network or a controlled admin environment.
+3. Use an **internal ALB** for the UI and API. Do not create a Kubernetes
+   `Service` of type `LoadBalancer` for the application; expose API/UI
+   `ClusterIP` Services through an Ingress managed by AWS Load Balancer
+   Controller.
+4. Create a private Route 53 hosted-zone record for a name in a domain you
+   control, such as `predml.internal.example.com`, and associate the zone with
+   the VPC. Company DNS must forward/resolve that private zone for intranet
+   users. The HTTPS certificate must cover that exact name; ACM public DNS
+   validation can issue a certificate for a publicly registered domain while
+   the application's DNS record remains private.
+5. Require company identity and Ops authorization. Prefer federating the
+   company's identity provider through Cognito (or use an approved OIDC
+   provider). If using Cognito-managed users, disable self-service sign-up and
+   provision only approved accounts. Pass group/role claims and enforce
+   authorization in the API: Ops may run predictions, while HR and other
+   authenticated users must be denied. ALB Cognito authentication confirms
+   sign-in; it does not by itself enforce application roles.
+6. ALB authentication requires HTTPS. If using Cognito with an internal ALB,
+   the ALB must reach the Cognito token and user-info endpoints; AWS documents
+   NAT as one way to provide this outbound connectivity. This does not make
+   the application ALB public.
+7. Keep EKS nodes and application Services private. Restrict ALB inbound
+   traffic to the company's intranet CIDR ranges, and permit the API Service
+   to receive traffic only through the ALB/controller path. Apply
+   least-privilege security groups and Kubernetes network policies where
+   available. Users outside the corporate network must not have a route to
+   the application.
+
+For private-subnet egress, choose either controlled NAT or the required VPC
+endpoints. Private EKS nodes need access to ECR APIs and image registries;
+ECR image layers are downloaded from S3, so an S3 gateway endpoint is also
+needed when using PrivateLink without NAT. Add endpoints for other AWS APIs
+the workloads call (for example STS, CloudWatch Logs, and SageMaker) or use
+controlled NAT. Configure endpoint security groups and route tables narrowly.
 
 In the AWS Console:
 
@@ -704,7 +824,8 @@ In the AWS Console:
 4. Confirm that the cluster IAM and networking configuration allows:
    - ECR image pulls.
    - S3 access to the project bucket.
-   - Access to the SageMaker MLflow Tracking Server.
+   - Access to the approved model-serving endpoint and required S3 data for
+     the target Ops path. The current API still needs SageMaker MLflow access.
 5. Install or verify the AWS Load Balancer Controller. It is required for
    the Kubernetes `Ingress` resource to create an AWS Application Load
    Balancer.
@@ -732,10 +853,11 @@ S3_PREFIX=<optional-prefix>
 MLFLOW_TRACKING_URI=<terraform-output-mlflow_tracking_server_arn>
 ```
 
-The EKS pod role must be allowed to read the champion model metadata from
-MLflow, read the online feature and product data from S3, and write any
-runtime outputs required by the API. The pod should not use long-lived AWS
-access keys.
+The current API loads the MLflow champion, so its pod role currently needs
+the corresponding SageMaker MLflow and S3 permissions. In the planned Ops
+design, it will invoke the approved SageMaker endpoint instead; grant
+`sagemaker:InvokeEndpoint` only on the intended endpoint and keep required S3
+access least-privilege. The pod should not use long-lived AWS access keys.
 
 The API readiness and liveness probes should call:
 
@@ -759,8 +881,8 @@ Protocol: TCP
 Type: ClusterIP
 ```
 
-Keep the Service as `ClusterIP`; the public endpoint should be provided by
-the ALB Ingress rather than by exposing every pod directly.
+Keep the Service as `ClusterIP`; do not create a public LoadBalancer Service.
+The application entry point is the internal ALB Ingress.
 
 #### 5. Deploy the GUI application
 
@@ -772,9 +894,10 @@ internal API URL, such as:
 http://predml-api.predml.svc.cluster.local:8000
 ```
 
-For a browser-based GUI, prefer exposing the API through the same ALB
-hostname, using a path such as `/api`, or through a separate API hostname.
-This avoids browser CORS problems and keeps the API private behind the ALB.
+For a browser GUI, serve the GUI and API under one internal hostname where
+possible. A GUI web server can proxy an `/api` path to the API's ClusterIP
+Service; otherwise use a separate internal API hostname and configure
+authentication for it as well. Avoid allowing broad CORS origins.
 
 Deploy the GUI with its own Kubernetes Deployment and ClusterIP Service.
 The GUI container should listen on the port configured by its image, commonly
@@ -788,40 +911,82 @@ The GUI container should listen on the port configured by its image, commonly
 
 Create an `Ingress` using the AWS Load Balancer Controller with:
 
-- Internet-facing scheme if the GUI is public.
+- Internal scheme; do not expose this ALB to the internet.
 - HTTPS listener on port `443`.
-- ACM certificate for the intended DNS name.
+- ACM certificate for the private application DNS name.
 - Target type `ip` for pod targets.
 - A health check path of `/health`.
-- A rule routing `/api` to `predml-api` and `/` to the GUI Service. If the
-  `/api` prefix is used, configure an ALB path rewrite (or configure the
-  frontend to call a dedicated API hostname), because the application routes
-  are `/health`, `/predict`, and `/forecast`, without an `/api` prefix.
+- Cognito authentication before forwarding every user-facing UI/API route.
+  Keep `/health` probes on the target group, which check targets directly.
+- A rule routing UI/API traffic to the appropriate ClusterIP Services. ALB
+  path rules do not rewrite paths; use a GUI reverse proxy or an internal API
+  hostname if the API routes need to remain `/health`, `/predict`, and
+  `/forecast`.
 
 The exact Ingress annotations depend on the installed AWS Load Balancer
 Controller version. Verify that the ALB target group reports the API and GUI
 targets as **healthy** before testing from a browser. Restrict the ALB
-security group to the required inbound ports and allow the worker/pod
-security groups to receive traffic from the ALB security group.
+security group inbound rules to company intranet CIDRs and allow the
+worker/pod security groups to receive traffic only from the ALB security
+group. Do not expose a bypass route directly to the Services or pods.
 
-#### 7. Configure Route 53
+#### 7. Configure authenticated private access
 
-After the Ingress creates the ALB:
+Use both the company-network boundary and identity/role checks:
+
+1. Route the company intranet to the VPC through existing private connectivity
+   such as Direct Connect. Do not create a public
+   route to the ALB. Individual users do not need AWS Client VPN if they are
+   already on the trusted company network.
+2. Prefer company SSO through a corporate identity provider federated to
+   Cognito (or an approved OIDC provider). If managing users in Cognito,
+   disable self-service sign-up and provision only approved users.
+3. Enforce role authorization in FastAPI/backend using trusted identity/group
+   claims: allow the Ops role to perform prediction actions and deny HR or
+   other groups. Do not rely on ALB authentication alone for this decision.
+4. Configure the Cognito app client for the ALB authentication flow and add
+   the HTTPS callback URL `https://<private-app-hostname>/oauth2/idpresponse`.
+   Configure the Cognito domain and sign-out URL as well. ALB
+   `authenticate-cognito` actions are supported on HTTPS listeners; follow
+   the [AWS ALB authentication guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html)
+   when configuring the listener and app client.
+5. On the ALB HTTPS listener, put the Cognito authenticate action before the
+   forward action for every UI/API route. Do not leave an unauthenticated
+   listener rule or public hostname that reaches the same targets.
+6. Keep the ALB internal and publish only a private Route 53 record that
+   corporate DNS can resolve. The user's browser must be on the company
+   intranet to resolve and reach it.
+7. For an internal ALB using Cognito, provide outbound connectivity from the
+   ALB subnets to Cognito's token and user-info endpoints. AWS documents NAT
+   as one way to provide this egress. This does not make the ALB public.
+8. Test from an Ops user on the company network, an HR user on the company
+   network, and a device outside the company network. Ops should authenticate
+   and be authorized; HR should be denied by role checks; the outside device
+   should not be able to reach the internal ALB. Confirm API routes enforce
+   the same authorization as the UI.
+
+#### 8. Configure Route 53
+
+After the Ingress creates the internal ALB:
 
 1. Copy the ALB DNS name from the Ingress status or the EC2 **Load
    Balancers** page.
-2. Open **Route 53** and select the hosted zone for the application domain.
+2. Open **Route 53** and select the private hosted zone associated with the
+   VPC.
 3. Create an **A** record with **Alias** enabled.
 4. Select the Application Load Balancer as the alias target.
-5. Point the application name, for example `forecast.example.com`, to the
-   ALB.
-6. Wait for DNS propagation and open the HTTPS URL.
+5. Point a private name, for example `predml.internal.example.com`, to the
+   internal ALB.
+6. Confirm company-network clients can resolve the private name and open its
+   HTTPS URL; public DNS must not resolve the application to a public ALB.
 
-The ACM certificate must cover the exact Route 53 name. If the GUI and API
-use separate hostnames, create an ALB host rule for each name and configure
-the GUI's API base URL accordingly.
+The ACM certificate must cover the private Route 53 name. If the GUI and API
+use separate hostnames, create private DNS records and ensure each hostname's
+ALB route requires Cognito authentication. The ALB must be able to reach
+Cognito's token and user-info endpoints; see AWS's
+[internal ALB authentication connectivity guidance](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html).
 
-#### 8. Validate realtime inference from the GUI
+#### 9. Validate authenticated realtime inference from the GUI
 
 Validate in this order:
 
@@ -849,30 +1014,28 @@ FastAPI is typically used for the application API, request validation,
 authentication, business logic, and orchestration of several backend
 services.
 
-This project currently uses the following architecture:
+This project’s current implementation and target Ops architecture are:
 
 ```text
-SageMaker Pipelines
-  └── training and batch processing
+Current:
+SageMaker training -> MLflow experiments/champion -> SageMaker Model Registry
+Current batch inference and FastAPI -> MLflow champion
 
-SageMaker MLflow Tracking Server
-  └── model registry and champion alias
-
-FastAPI on EKS
-  └── realtime prediction and forecasting API
-
-ALB + Route 53
-  └── external access for the GUI and API
+Target Ops:
+SageMaker Model Registry -> manual approval -> deployment automation
+                          -> SageMaker real-time endpoint
+Ops UI -> FastAPI on EKS -> SageMaker endpoint
+Ops UI -> batch pipeline using approved SageMaker model package
+Future Terraform -> EKS/UI/ALB and supporting infrastructure
 ```
 
-There is no SageMaker real-time inference endpoint in this design. The
-FastAPI application loads the model assigned to the MLflow `champion` alias
-and performs inference inside the EKS pod. The GUI calls the FastAPI
-endpoints through the ALB.
+MLflow remains available for experiment tracking and developer workflows.
+For Ops, SageMaker Model Registry approval is intended to control which
+model version is served. Keep the model lineage between registries through
+the recorded MLflow version; the MLflow version and SageMaker package version
+are separate identifiers.
 
-A SageMaker real-time endpoint is an alternative, not a requirement. A
-different enterprise architecture could use FastAPI as an application layer
-and SageMaker as the managed model-serving layer:
+The target endpoint-backed realtime flow is:
 
 ```text
 GUI
@@ -890,21 +1053,11 @@ SageMaker real-time endpoint
 Model
 ```
 
-That alternative is useful when model hosting, model autoscaling, canary
-deployments, shadow testing, or independent scaling need to be managed by
-SageMaker. It also separates application/API scaling from model-serving
-scaling. The current EKS design is suitable when the API contains substantial
-business logic, multiple endpoints, custom validation, or other integrations,
-and the team wants Kubernetes to manage the complete inference service.
-
-For this project, keep SageMaker Pipelines for training and batch processing,
-MLflow for model registration and champion promotion, and FastAPI on EKS for
-the GUI-facing realtime API. Introduce a SageMaker real-time endpoint later
-only if managed model hosting or independent model-serving scale becomes a
-specific requirement. The Jenkins parameter named
-`PredML-Realtime-Inference-Pipeline` should not be interpreted as a
-SageMaker hosted endpoint; the current realtime serving target is the FastAPI
-application deployed on EKS.
+Endpoint deployment after approval, FastAPI-to-endpoint invocation,
+UI-triggered batch execution, and Terraform provisioning for EKS/UI are
+future work. The Jenkins parameter named
+`PredML-Realtime-Inference-Pipeline` is not currently a registered SageMaker
+hosted endpoint or deployment pipeline.
 
 The monitoring and rollback pipelines are separate from this promotion flow.
 Monitoring can be run against the generated data and rollback is an explicit
@@ -917,9 +1070,10 @@ authentication; the HTTPS tracking URL alone is not sufficient. The AWS stage
 code rejects a missing URI, so runs cannot silently use a local MLflow store
 inside a container.
 
-The Terraform Jenkins pipeline registers or updates four SageMaker pipelines
-after a successful `apply`: training, batch inference, monitoring, and
-rollback. Their definitions are generated by
+The Terraform Jenkins pipeline registers or updates the SageMaker pipeline
+definitions after a successful `apply`: training, batch inference, monitoring,
+rollback, and the one-time monitoring-baseline pipeline. Their definitions
+are generated by
 [`PredML/AWS/pipelines/register_pipelines.py`](./PredML/AWS/pipelines/register_pipelines.py)
 and use the Terraform-created SageMaker execution role, ECR batch image, S3
 bucket, and MLflow tracking-server URI.
@@ -969,3 +1123,868 @@ git diff --cached --name-only
 If a secret was committed previously, remove it from the repository history
 and rotate the credential; adding it to `.gitignore` does not remove it from
 Git history.
+
+
+##### Learning lab: IP-restricted public ALB, no VPN #####
+
+Here are the complete step-by-step instructions for your no-VPN learning
+setup. This simulates one network boundary by allowing only your current
+public IP to reach the ALB. It is **not** a company intranet: the ALB remains
+internet-facing. Cognito sign-in and API authorization are additional,
+separate controls.
+
+The existing API image is already in the Terraform-created `predml-api` ECR
+repository. **Do not create a new ECR repository or push an image for this
+setup.** Select an existing immutable Jenkins build tag. Build and push only
+if the API code changes.
+
+The EKS cluster, NAT Gateway, and ALB can consume your remaining AWS credits
+while running. Create them only when ready to work through the setup, monitor
+the AWS Billing console, and follow the cleanup section when finished.
+
+#### Phase 1 — Create or verify the VPC
+
+If you already created the VPC, verify that it has the required subnets and
+routes; do not create a duplicate.
+
+1. In the AWS Console, open **VPC** → **Create VPC** → **VPC and more**.
+2. Set the name to `predml-learning-vpc` and IPv4 CIDR to `10.0.0.0/16`.
+   This is a common learning range, not a special AWS-required range. Use it
+   only if it does not overlap another VPC or network you may connect later.
+3. Select two Availability Zones and two public plus two private subnets. For
+   example, use these non-overlapping `/24` subnets within the `/16`:
+
+   | Subnet | Availability Zone | IPv4 CIDR | Purpose |
+   |---|---|---|---|
+   | Public A | AZ 1 | `10.0.0.0/24` | Internet-facing ALB and NAT |
+   | Public B | AZ 2 | `10.0.1.0/24` | Internet-facing ALB |
+   | Private A | AZ 1 | `10.0.10.0/24` | EKS worker nodes |
+   | Private B | AZ 2 | `10.0.11.0/24` | EKS worker nodes |
+
+   In the **VPC and more** wizard, set **Number of public subnets** to `2`,
+   **Number of private subnets** to `2`, and set the subnet CIDR blocks to
+   these ranges (or choose other unused `/24`s within the VPC CIDR). The ALB
+   will use the two public subnets; keep EKS worker nodes in the private
+   subnets.
+4. In the **NAT gateways** setting, choose **In 1 AZ** (not **None** and not
+   **1 per AZ**). This tells the wizard to create one NAT Gateway in one of
+   the public subnets. It is a single-AZ lab design: private subnets in the
+   other AZ will also send outbound traffic through that gateway, so this
+   saves the cost of a second gateway but is less resilient and may add
+   cross-AZ data charges. NAT Gateways still have hourly and data-processing
+   charges. The wizard should create an Internet Gateway, public and private
+   route tables, and the NAT Gateway, and route the private subnets through
+   it. Review the estimated costs before clicking **Create VPC**. You do not
+   need to create a NAT Gateway separately if the wizard creates it.
+5. Click **Create VPC** and wait for it to finish. The wizard creates the
+   subnets and route-table associations; you do not need to create duplicate
+   route tables if those resources appear.
+6. In **VPC** → **Your VPCs**, select `predml-learning-vpc` → **Actions** →
+   **Edit VPC settings**. Keep **Enable DNS resolution** checked and check
+   **Enable DNS hostnames**, then save. The attached screenshot is this
+   settings page: the name is set correctly, DNS resolution is checked, and
+   DNS hostnames still needs to be checked. This page does not create subnets
+   or edit the VPC CIDR.
+7. In **Subnets**, verify the four subnet CIDRs and AZs. Select each public
+   subnet → **Actions** → **Edit subnet settings** → enable **Enable
+   auto-assign public IPv4 address**. Do not enable public IPv4 assignment on
+   the private EKS subnets.
+8. Tag both public subnets with `kubernetes.io/role/elb = 1` so the AWS Load
+   Balancer Controller can discover subnets for the internet-facing ALB.
+
+##### If the VPC already has subnets but no NAT Gateway
+
+Do not recreate the VPC or its subnets. If, like the example in this guide,
+all four subnets currently use one route table that has only the `local`
+route, create an Internet Gateway and two new route tables, then associate
+each subnet with the correct table. A route table's `local` route is normal
+and must remain; add the routes below in addition to it.
+
+1. In **VPC** → **Internet gateways**, choose **Create internet gateway**.
+   Name it `predml-learning-igw` (optional), create it, then select it and
+   choose **Actions** → **Attach to a VPC** → `predml-learning-vpc`. An
+   Internet Gateway attached to your default VPC cannot be shared; leave it
+   attached to the default VPC.
+2. In **VPC** → **Route tables**, choose **Create route table**. Create
+   `predml-public-rt` in `predml-learning-vpc` and create
+   `predml-private-rt` in the same VPC. Keep the automatic VPC `local` route
+   in each table.
+3. Configure the public table: select `predml-public-rt` → **Routes** →
+   **Edit routes** → **Add route**. Set destination to `0.0.0.0/0`, target
+   to the Internet Gateway attached in step 1, and save.
+4. Associate the public subnets: in `predml-public-rt` → **Subnet
+   associations** → **Edit subnet associations**, select **Public A** and
+   **Public B**, then save.
+5. Associate the private subnets: in `predml-private-rt` → **Subnet
+   associations** → **Edit subnet associations**, select **Private A** and
+   **Private B**, then save. Do not add an Internet Gateway route to this
+   private table. Keep public IPv4 auto-assignment disabled on private
+   subnets.
+6. Create the NAT Gateway only after the Internet Gateway is attached and
+   Public A uses `predml-public-rt`. In **VPC** → **NAT gateways** → **Create
+   NAT gateway**, enter a name such as `predml-learning-nat`, choose
+   **Zonal**, select **Public A**, choose **Public** connectivity, and
+   allocate or select an unused Elastic IP. Create it and wait until its
+   state is **Available**. Do not use a previous NAT Gateway that has state
+   **Failed**. NAT Gateway hourly and data-processing charges apply.
+7. Configure private outbound traffic: select `predml-private-rt` → **Routes**
+   → **Edit routes** → **Add route**. Set destination to `0.0.0.0/0`, target
+   to the new NAT Gateway, and save. Both private subnets can use this one
+   NAT Gateway for this single-AZ lab design.
+8. Follow **Verify the route tables** below. Confirm Public A/B use the
+   public table and Private A/B use the private table before proceeding.
+
+##### If the VPC already exists but has no subnets or routes
+
+The VPC's CIDR is chosen at creation and is not changed on **Edit VPC
+settings**. First check **Your VPCs** → select the VPC → **CIDRs** to confirm
+it is `10.0.0.0/16` (or another suitable non-overlapping range). If the VPC
+was created with the **VPC only** option and has no subnets, either recreate
+that empty VPC with **VPC and more**, or create the network components
+manually. These steps are only for a VPC that is missing those components;
+skip components that already exist:
+
+1. Open **Subnets** → **Create subnet**. Select the existing VPC and create
+   four subnets in two AZs using the CIDR plan above.
+2. Open **Internet gateways** → **Create internet gateway**, then attach it
+   to this VPC.
+3. Open **Route tables** → **Create route table** twice: name one
+   `predml-public-rt` and one `predml-private-rt`, both in this VPC.
+4. Select `predml-public-rt` → **Routes** → **Edit routes** → add
+   destination `0.0.0.0/0` with target the attached **Internet Gateway**.
+   Under **Subnet associations**, associate both public subnets.
+5. Allocate an Elastic IP, then open **NAT gateways** → **Create NAT
+   gateway**. Place it in **Public A**, select the Elastic IP, and wait until
+   its state is **Available**. NAT Gateway costs apply while it exists.
+6. Select `predml-private-rt` → **Routes** → **Edit routes** → add
+   destination `0.0.0.0/0` with target the NAT Gateway. Associate both
+   private subnets. This lets private nodes reach ECR and AWS APIs without
+   assigning them public IP addresses.
+7. Add the public ALB subnet tags in step 8 above. Do not tag these public
+   subnets as internal-ALB subnets.
+
+##### Verify the route tables
+
+Open **VPC** → **Route tables** and verify:
+
+- The public route table has the VPC `local` route and `0.0.0.0/0` to the
+  Internet Gateway; both public subnets are associated with it.
+- The private route table has the VPC `local` route and `0.0.0.0/0` to the
+  NAT Gateway; both private subnets are associated with it.
+- The NAT Gateway is in a public subnet and is **Available**.
+- EKS nodes remain in private subnets without public IPv4 addresses. The ALB
+  uses the public subnets and is restricted to your current public IP in its
+  security group later in this guide.
+
+#### Phase 2 — Create the EKS cluster
+
+1. Open **EKS** → **Clusters** → **Create cluster**.
+2. Choose a cluster name such as `predml-learning-eks` and a currently
+   supported Kubernetes version. Create/select the cluster IAM role using
+   the AWS-recommended EKS cluster permissions.
+3. Select the VPC from Phase 1 and its private subnets in at least two AZs.
+4. For the Kubernetes API endpoint, enable public access only if you need to
+   administer the cluster directly from your laptop. Restrict its allowed
+   CIDR to your current public IP `/32`; do not use `0.0.0.0/0`. Keep private
+   endpoint access enabled for workloads inside the VPC.
+5. Create the cluster and wait for status **Active**.
+
+#### Phase 3 — Add a small private node group
+
+1. Open the cluster → **Compute** → **Add node group**.
+2. Select private subnets and create/select a node IAM role with the
+   AWS-recommended EKS worker-node, VPC CNI, and ECR read-only permissions.
+3. For a small lab, choose a low-cost instance type compatible with the
+   application and set minimum `1`, desired `1`, maximum `1`. Check current
+   instance pricing and availability for your Region before creating it.
+4. Create the node group. Wait for the node to become **Ready**.
+5. If the node cannot pull ECR images, check its NAT route, security groups,
+   and ECR/S3 access before proceeding.
+
+#### Phase 4 — Use the existing API image; do not push another image
+
+1. Open **ECR** → **Repositories** → `predml-api` → **Images**.
+2. Choose an immutable Jenkins build tag such as
+   `predml-api:<build-number>` and copy the full image URI. Do not select
+   `latest` for a controlled deployment.
+3. Confirm the node role can pull that image. No `docker build`, `docker tag`,
+   `docker push`, or new ECR repository is needed for this setup.
+4. Adapt the existing API Deployment and `ClusterIP` Service under
+   [`PredML/k8s`](./PredML/k8s): use the selected image, namespace `predml`,
+   container/service port `8000`, and readiness/liveness checks at
+   `GET /health`.
+5. Configure the API's current runtime settings (`AWS_REGION`, `S3_BUCKET`,
+   and `MLFLOW_TRACKING_URI`) and least-privilege pod IAM. The current API
+   loads the MLflow champion; SageMaker-approved endpoint serving is not
+   implemented yet.
+
+#### Phase 5 — Install the AWS Load Balancer Controller
+
+1. From a terminal with AWS credentials and network access to the EKS API,
+   configure `kubectl` for the cluster:
+
+       aws eks update-kubeconfig --region <region> --name predml-learning-eks
+
+2. Follow the current AWS EKS guide to install the AWS Load Balancer
+   Controller. Create its IAM role and service-account association using the
+   recommended controller policy and EKS Pod Identity or IRSA. Do not use
+   the controller install command without its IAM setup.
+3. Verify the controller pods are healthy and create the app namespace:
+
+       kubectl create namespace predml
+
+#### Phase 6 — Configure Cognito sign-in and HTTPS
+
+1. Choose a DNS name in a domain you control, for example
+   `predml.yourdomain.com`. An HTTPS certificate cannot be issued for the
+   AWS-generated ALB DNS name itself.
+2. In **ACM** in the same Region as the ALB, request a public certificate for
+   the chosen hostname and complete DNS validation. Wait for **Issued**.
+3. In **Cognito**, create a user pool and app client for ALB authentication.
+   Disable self-service sign-up; create only your test users. Configure the
+   authorization-code flow and `openid` scope.
+4. Add the HTTPS callback URL
+   `https://predml.yourdomain.com/oauth2/idpresponse` and sign-out URL
+   `https://predml.yourdomain.com`. Record the user-pool ARN, app-client ID,
+   and Cognito domain.
+5. Confirm the ALB subnets can reach Cognito's token and user-info endpoints.
+   The NAT Gateway can provide outbound access; the app ALB is still
+   internet-facing regardless of this egress setting.
+
+#### Phase 7 — Restrict the ALB to your current public IP
+
+1. Find your current public IPv4 address. It must be the address AWS sees
+   when you access the internet, not your laptop's private Wi-Fi address.
+2. In **EC2** → **Security Groups**, create a security group in the VPC for
+   the ALB. Add one inbound rule: HTTPS, TCP `443`, source
+   `<your-public-ip>/32`. Do not add `0.0.0.0/0`.
+3. If your ISP changes your public IP, update this source CIDR before testing.
+   An IP allowlist reduces exposure but does not make the ALB private.
+
+#### Phase 8 — Deploy API/GUI and create an HTTPS Ingress
+
+1. Apply the API Deployment and `ClusterIP` Service from Phase 4. Deploy the
+   GUI as a separate Deployment and `ClusterIP` Service when a GUI image is
+   available; the API image is not the GUI.
+2. Create an Ingress handled by the AWS Load Balancer Controller. Configure:
+   - ALB scheme `internet-facing` and target type `ip`.
+   - The ALB security group from Phase 7.
+   - HTTPS listener on port `443` and the ACM certificate from Phase 6.
+   - Cognito authentication before forwarding every user-facing route.
+   - Routes to the GUI and API services. Use a GUI reverse proxy for `/api`
+     or a separate authenticated API hostname.
+3. Apply the manifests and wait for the Ingress to receive an ALB hostname.
+   Confirm target groups are healthy.
+4. In your public DNS provider or Route 53 public hosted zone, create a
+   record for `predml.yourdomain.com` pointing to the ALB. Confirm the
+   Cognito callback and sign-out URLs exactly match the HTTPS hostname.
+
+#### Phase 9 — Add department authorization before allowing predictions
+
+Cognito login only authenticates a user. The ALB does not automatically
+restrict prediction access to a Cognito group. The API must verify trusted
+identity data and enforce that only the allowed department can call
+`/predict` and `/forecast`.
+
+The current API does not implement this Ops/department authorization. Do not
+copy the old example middleware that only base64-decodes
+`x-amzn-oidc-data`; decoding a token does not verify its signature or claims.
+Implement and test authorization using verified ALB-signed identity data or
+independently validated identity-provider tokens before granting users
+prediction access.
+
+#### Phase 10 — Test and clean up
+
+1. From your laptop, open `https://predml.yourdomain.com` and verify Cognito
+   sign-in works.
+2. Verify `/health` and the expected model version. Only test prediction
+   authorization after the API's trusted-claim validation is implemented.
+3. Change networks or use a device with a different public IP; verify that
+   the ALB security group blocks it.
+4. When finished, delete the Ingress first and wait for its ALB to be removed.
+   Then delete the workloads, node group, EKS cluster, NAT Gateway, and other
+   lab resources you no longer need. Check the AWS Billing console for
+   remaining billable resources. EKS and NAT charges continue even when
+   application traffic is idle.
+
+This IP-restricted public ALB is the **learning path**, not the company
+intranet architecture. The separate company-only reference follows.
+
+##### Historical sample — do not use for PredML #####
+
+The old sample below uses a generic FastAPI image, HTTP, and unverified
+department middleware. It is retained only as historical context. Do not
+follow or copy its commands; use the learning steps above instead.
+
+<details>
+<summary>Show the obsolete sample (not recommended)</summary>
+
+Phase 1 — Create a Dedicated VPC
+Go to VPC Console → Create VPC
+Select VPC and more
+Set:
+Name tag: fastapi-vpc
+IPv4 CIDR: 10.0.0.0/16
+Availability Zones: 2
+Public subnets: 2
+Private subnets: 2
+NAT Gateways: 1 per AZ (or In 1 AZ to save cost)
+Click Create VPC and wait for it to complete
+Tag your subnets (required for EKS to find them):
+
+Each public subnet → Add tag: kubernetes.io/role/elb = 1
+Each private subnet → Add tag: kubernetes.io/role/internal-elb = 1
+Phase 2 — Request a Free HTTPS Certificate (ACM)
+Do this early because DNS validation takes a few minutes.
+
+Go to ACM → Request Certificate
+Choose Request a public certificate
+Enter your domain name (e.g. app.yourdomain.com)
+Choose DNS validation
+Click Request → then add the CNAME record shown to your DNS provider
+Wait until status shows Issued — copy the Certificate ARN
+Phase 3 — Create the EKS Cluster
+You are already on the EKS Clusters page  — click Create cluster.
+
+Cluster configuration:
+
+Name: fastapi-cluster
+Kubernetes version: latest stable (e.g. 1.31)
+Cluster IAM role: Create new role → attach AmazonEKSClusterPolicy
+Networking:
+
+VPC: select fastapi-vpc
+Subnets: select your private subnets
+Cluster endpoint access: Public and private
+Click Create and wait ~10 minutes for status to show Active.
+
+Phase 4 — Add a Node Group
+Open fastapi-cluster → Compute tab → Add node group
+Name: fastapi-nodes
+Node IAM role: Create new role → attach these 3 policies:
+AmazonEKSWorkerNodePolicy
+AmazonEC2ContainerRegistryReadOnly
+AmazonEKS_CNI_Policy
+Instance type: t3.medium
+Scaling:
+Minimum: 1
+Desired: 2
+Maximum: 3
+Subnets: select your private subnets
+Click Create and wait for nodes to show Active
+Phase 5 — Create ECR Repository & Push Your Image
+Go to ECR → Create repository
+Name: fastapi-app → click Create
+Open the repo → click View push commands and run them on your machine:
+# Authenticate Docker to ECR
+aws ecr get-login-password --region ap-southeast-2 | \
+  docker login --username AWS --password-stdin \
+  <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com
+
+# Build your image
+docker build -t fastapi-app .
+
+# Tag it
+docker tag fastapi-app:latest \
+  <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/fastapi-app:latest
+
+# Push it
+docker push \
+  <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/fastapi-app:latest
+
+Run in CloudShell
+Phase 6 — Set Up Cognito User Pool
+Go to Cognito → Create user pool
+Sign-in options: Email
+Keep password policy defaults (or tighten as needed)
+App client name: fastapi-client
+Callback URL: https://app.yourdomain.com/oauth2/idpresponse
+Sign-out URL: https://app.yourdomain.com
+OAuth grant type: Authorization code grant
+Scopes: openid, email, profile
+Hosted UI domain: choose a prefix e.g. fastapi-auth
+Click Create user pool
+Note down:
+
+User Pool ID (e.g. ap-southeast-2_XXXXXXX)
+App Client ID
+Cognito domain (e.g. fastapi-auth.auth.ap-southeast-2.amazoncognito.com)
+Phase 7 — Deploy to EKS
+Configure kubectl on your machine:
+
+aws eks update-kubeconfig --region ap-southeast-2 --name fastapi-cluster
+
+Run in CloudShell
+Install AWS Load Balancer Controller:
+
+helm repo add eks https://aws.github.io/eks-charts
+helm repo update
+
+helm install aws-load-balancer-controller eks/aws-load-balancer-controller \
+  -n kube-system \
+  --set clusterName=fastapi-cluster \
+  --set serviceAccountName=aws-load-balancer-controller
+
+Run in CloudShell
+deployment.yaml:
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastapi-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: fastapi
+  template:
+    metadata:
+      labels:
+        app: fastapi
+    spec:
+      containers:
+      - name: fastapi
+        image: <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/fastapi-app:latest
+        ports:
+        - containerPort: 8000
+
+service.yaml:
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: fastapi-service
+spec:
+  type: ClusterIP
+  selector:
+    app: fastapi
+  ports:
+  - port: 80
+    targetPort: 8000
+
+ingress.yaml (replace the placeholders):
+
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fastapi-ingress
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/auth-type: cognito
+    alb.ingress.kubernetes.io/auth-idp-cognito: |
+      {
+        "UserPoolArn": "arn:aws:cognito-idp:ap-southeast-2:<account-id>:userpool/<user-pool-id>",
+        "UserPoolClientId": "<app-client-id>",
+        "UserPoolDomain": "fastapi-auth"
+      }
+    alb.ingress.kubernetes.io/auth-on-unauthenticated-request: authenticate
+    alb.ingress.kubernetes.io/auth-scope: "openid email profile"
+    alb.ingress.kubernetes.io/auth-session-cookie: AWSELBAuthSessionCookie
+    alb.ingress.kubernetes.io/auth-session-timeout: "3600"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: "<your-acm-certificate-arn>"
+spec:
+  rules:
+  - host: app.yourdomain.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: fastapi-service
+            port:
+              number: 80
+
+Apply all manifests:
+
+kubectl apply -f deployment.yaml
+kubectl apply -f service.yaml
+kubectl apply -f ingress.yaml
+
+# Watch until ALB is provisioned (takes 2-3 mins)
+kubectl get ingress fastapi-ingress --watch
+
+Run in CloudShell
+Phase 8 — Point Your Domain to the ALB
+Copy the ALB DNS name from kubectl get ingress fastapi-ingress
+Go to your DNS provider (or Route 53 )
+Add a CNAME record: app.yourdomain.com → <alb-dns-name>
+Phase 9 — Add Users
+Go to Cognito → Your User Pool → Users
+Click Create user
+Enter email + temporary password
+User will be prompted to set a new password on first login
+Quick Reference — Placeholders to replace
+Placeholder	Where to find it
+<account-id>	Top right of AWS Console
+<user-pool-id>	Cognito → Your user pool → Overview tab
+<app-client-id>	Cognito → Your user pool → App clients tab
+<your-acm-certificate-arn>	ACM → Certificates list
+app.yourdomain.com	Your own domain name
+
+</details>
+
+
+##### Company reference: internal ALB and department-level authorization #####
+
+This is the separate target design for a company environment. The application
+is reachable only from the company intranet, and only the authorized Ops
+department can run predictions. No individual user VPN is required, but the
+company network must have private connectivity and DNS resolution to the VPC.
+
+Important current-state note: the `predml-api` image is already published to
+ECR by the existing build pipeline. Do not create a separate `fastapi-app`
+repository or rebuild/push the image unless the API code changes. Select the
+immutable `predml-api:<build-number>` image tag that Jenkins already pushed.
+The API currently does not enforce department authorization; the secure
+authorization implementation and its tests are still required before Ops use.
+
+Company deployment reference:
+
+1. Connect the company network to the AWS VPC through approved private
+   connectivity, and configure routes and DNS forwarding.
+2. Keep EKS worker nodes private and use an **internal ALB**. Do not expose
+   the application ALB to the public internet.
+3. Use company SSO (federated through Cognito or an approved OIDC provider)
+   and HTTPS. Authentication confirms who signed in; the API must separately
+   verify trusted identity claims and authorize Ops while denying HR.
+4. Deploy the existing immutable `predml-api` image tag; no image push is
+   required unless API code changes. Deploy the GUI separately when available.
+5. Before Ops access, implement and test the API authorization. The current
+   API does not enforce the department restriction.
+
+The learning lab above is different: it uses an internet-facing ALB restricted
+to your current public IP. Do not treat that IP allowlist as an internal ALB
+or company intranet.
+
+<details>
+<summary>Archived setup notes (obsolete; do not follow)</summary>
+
+Before starting: this guide assumes you can connect the AWS VPC to a real
+company network and have the company's network/DNS team available. An internal
+ALB is not reachable from an ordinary home or public internet connection.
+Creating a security-group allowlist for one home IP does not make an
+internet-facing ALB an intranet application. If you do not yet have private
+company-to-VPC connectivity, pause before deploying the ALB and arrange that
+network path first.
+
+The obsolete steps below are retained only for history and are not the
+company reference. Use the concise company deployment reference above.
+
+Phase 1 — Create a Dedicated VPC
+Go to VPC Console → Create VPC
+Select VPC and more
+Set:
+Name tag: fastapi-vpc
+IPv4 CIDR: 10.0.0.0/16
+Availability Zones: 2
+Public subnets: 2
+Private subnets: 2
+NAT Gateways: In 1 AZ (saves cost)
+Click Create VPC and wait to complete
+Tag your subnets (required for EKS):
+
+Each public subnet → Add tag: kubernetes.io/role/elb = 1
+Each private subnet → Add tag: kubernetes.io/role/internal-elb = 1
+Phase 2 — Create EKS Cluster
+You are already on the EKS Clusters page  — click Create cluster.
+
+Cluster configuration:
+
+Name: fastapi-cluster
+Kubernetes version: latest stable (e.g. 1.31)
+Cluster IAM role: Create new role → attach AmazonEKSClusterPolicy
+Networking:
+
+VPC: fastapi-vpc
+Subnets: select your private subnets
+Cluster endpoint access: Public and private
+Click Create — wait ~10 minutes for status Active.
+
+Phase 3 — Add a Node Group
+Open fastapi-cluster → Compute tab → Add node group
+Set:
+Name: fastapi-nodes
+Node IAM role: Create new role → attach these 3 policies:
+AmazonEKSWorkerNodePolicy
+AmazonEC2ContainerRegistryReadOnly
+AmazonEKS_CNI_Policy
+Instance type: t3.small (cost saving for learning)
+Scaling: Min 1, Desired 1, Max 2
+Subnets: select your private subnets
+Click Create
+Phase 4 — Create ECR Repository & Push Image
+Go to ECR → Create repository
+Name: fastapi-app → click Create
+Dockerfile for your FastAPI app:
+
+FROM python:3.11-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+COPY . .
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+Push commands (run on your machine):
+
+# Authenticate Docker to ECR
+aws ecr get-login-password --region ap-southeast-2 | \
+  docker login --username AWS --password-stdin \
+  <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com
+
+# Build, tag and push
+docker build -t fastapi-app .
+docker tag fastapi-app:latest \
+  <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/fastapi-app:latest
+docker push \
+  <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/fastapi-app:latest
+
+Run in CloudShell
+Phase 5 — Set Up Cognito User Pool
+Go to Cognito → Create user pool
+Sign-in options: Email
+App client name: fastapi-client
+Callback URL: https://<alb-dns-name>/oauth2/idpresponse (fill in after Phase 7)
+Sign-out URL: https://<alb-dns-name>
+OAuth grant type: Authorization code grant
+Scopes: openid, email, profile
+Hosted UI domain prefix: fastapi-auth-<yourname> (must be globally unique)
+Click Create user pool
+Note down:
+
+User Pool ID
+App Client ID
+Cognito domain
+Create Department Group
+Open your user pool → Groups tab → Create group
+Group name: dept-engineering (or your department name)
+Click Create
+Add Users to the Group
+Go to Users tab → Create user → enter email + temp password
+Open the user → Add user to group → select dept-engineering
+Repeat for all department users
+Phase 6 — Create ALB Security Group (Replaces VPN)
+This restricts access to your IP only — simulates company network restriction.
+
+Go to EC2 → Security Groups → Create
+Set:
+Name: fastapi-alb-sg
+VPC: fastapi-vpc
+Inbound rule:
+Type: HTTPS (port 443)
+Source: My IP ← console auto-fills your current IP
+Click Create security group
+Phase 7 — Deploy to EKS
+Configure kubectl:
+
+aws eks update-kubeconfig --region ap-southeast-2 --name fastapi-cluster
+
+Run in CloudShell
+Install AWS Load Balancer Controller:
+
+helm repo add eks https://aws.github.io/eks-charts
+helm repo update
+
+helm install aws-load-balancer-controller eks/aws-load-balancer-controller \
+  -n kube-system \
+  --set clusterName=fastapi-cluster \
+  --set serviceAccountName=aws-load-balancer-controller
+
+Run in CloudShell
+deployment.yaml:
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastapi-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fastapi
+  template:
+    metadata:
+      labels:
+        app: fastapi
+    spec:
+      containers:
+      - name: fastapi
+        image: <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/fastapi-app:latest
+        ports:
+        - containerPort: 8000
+
+service.yaml:
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: fastapi-service
+spec:
+  type: ClusterIP
+  selector:
+    app: fastapi
+  ports:
+  - port: 80
+    targetPort: 8000
+
+ingress.yaml:
+
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fastapi-ingress
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/security-groups: <fastapi-alb-sg-id>   # ← your SG ID
+    alb.ingress.kubernetes.io/inbound-cidrs: "<your-home-ip>/32"     # ← your IP
+    alb.ingress.kubernetes.io/auth-type: cognito
+    alb.ingress.kubernetes.io/auth-idp-cognito: |
+      {
+        "UserPoolArn": "arn:aws:cognito-idp:ap-southeast-2:<account-id>:userpool/<user-pool-id>",
+        "UserPoolClientId": "<app-client-id>",
+        "UserPoolDomain": "fastapi-auth-<yourname>"
+      }
+    alb.ingress.kubernetes.io/auth-on-unauthenticated-request: authenticate
+    alb.ingress.kubernetes.io/auth-scope: "openid email profile"
+    alb.ingress.kubernetes.io/auth-session-cookie: AWSELBAuthSessionCookie
+    alb.ingress.kubernetes.io/auth-session-timeout: "3600"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'         # ← HTTP to save ACM cost
+spec:
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: fastapi-service
+            port:
+              number: 80
+
+Apply everything:
+
+kubectl apply -f deployment.yaml
+kubectl apply -f service.yaml
+kubectl apply -f ingress.yaml
+
+# Get ALB DNS (takes 2-3 mins to provision)
+kubectl get ingress fastapi-ingress --watch
+
+Run in CloudShell
+Phase 8 — Update Cognito Callback URL
+Once you have the ALB DNS name from Phase 7:
+
+Go to Cognito → Your User Pool → App clients
+Open fastapi-client → Edit
+Update:
+Callback URL: http://<alb-dns-name>/oauth2/idpresponse
+Sign-out URL: http://<alb-dns-name>
+Save
+Phase 9 — Add Department Check in FastAPI
+Add this to your main.py to block users not in the department group:
+
+from fastapi import FastAPI, Request, HTTPException
+import json, base64
+
+app = FastAPI()
+
+ALLOWED_GROUP = "dept-engineering"  # must match your Cognito group name
+
+@app.middleware("http")
+async def check_department_group(request: Request, call_next):
+    encoded_payload = request.headers.get("x-amzn-oidc-data")
+
+    if not encoded_payload:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    # Decode JWT payload
+    parts = encoded_payload.split(".")
+    payload = json.loads(
+        base64.b64decode(parts[1] + "==").decode("utf-8")
+    )
+
+    # Check department group
+    user_groups = payload.get("cognito:groups", [])
+    if ALLOWED_GROUP not in user_groups:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: not in the authorized department"
+        )
+
+    return await call_next(request)
+
+Rebuild and push your image after adding this, then:
+
+kubectl rollout restart deployment fastapi-app
+
+Run in CloudShell
+All Placeholders to Replace
+Placeholder	Where to find it
+<account-id>	Top right of AWS Console
+<user-pool-id>	Cognito → User pool → Overview tab
+<app-client-id>	Cognito → User pool → App clients tab
+<fastapi-alb-sg-id>	EC2 → Security Groups → fastapi-alb-sg
+<your-home-ip>	whatismyip.com
+<alb-dns-name>	kubectl get ingress fastapi-ingress output
+Your 3 Security Layers (No VPN needed)
+Anyone on the internet
+        ↓
+ALB Security Group — blocks all IPs except yours  ← simulates company network
+        ↓
+Cognito Login — blocks unauthenticated users
+        ↓
+FastAPI middleware — blocks users not in dept-engineering group
+        ↓
+App ✓
+
+The Ops/HR tests are acceptance criteria for work still required, not claims
+that the current API already enforces them. EKS nodes, NAT Gateways, and
+related AWS resources incur ongoing costs; review billing and remove only
+resources that are no longer needed.
+
+</details>
+
+##### Learning lab cleanup and cost control #####
+
+AWS prices vary by Region, configuration, and usage. Do not rely on fixed
+monthly estimates in this runbook; check the AWS Pricing Calculator and Billing
+console for your account and current Region. EKS control plane, EC2 nodes, NAT
+Gateway, ALB, data transfer, and storage can incur charges while resources are
+idle. Your credits can be consumed even when you are not testing.
+
+When pausing the lab, first remove the Kubernetes Ingress so the controller
+can delete the ALB. Then remove the workloads. If you are finished with the
+lab, delete the node group and EKS cluster, then remove the NAT Gateway,
+released Elastic IPs, and any paid VPC endpoints you created. Delete the VPC
+only after its dependent resources are removed. Check **Billing** for any
+remaining resources. Keep the existing ECR image if you plan to continue;
+the setup does not require pushing another image.
+
+
+###### Architecure ######
+
+Request Flow (end-to-end)
+Step 1
+Browser (YOUR_IP) → HTTPS → ALB (internet-facing, public subnet)
+Step 2
+ALB SG checks source IP → blocks all except YOUR_IP/32
+Step 3
+ALB authenticate-cognito action → redirects to Cognito hosted UI if no session cookie
+Step 4
+User signs in at Cognito → ALB receives authorization code → exchanges for tokens via NAT → sets session cookie
+Step 5
+ALB forwards request to target group → pod IP (target-type: ip)
+Step 6
+ALB injects x-amzn-oidc-data header (signed JWT with cognito:groups claim)
+Step 7
+FastAPI auth middleware reads groups claim → allows Ops, returns 403 for HR on /predict and /forecast
+Step 8
+FastAPI calls SageMaker MLflow (current) or SageMaker Endpoint (future Ops) via IRSA credentials
+Step 9
+Response: { predicted_cost, model_version, features } → GUI → Browser
+

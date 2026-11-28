@@ -1,0 +1,362 @@
+pipeline {
+    agent any
+
+    parameters {
+        choice(
+            name: 'ACTION',
+            choices: ['deploy', 'destroy'],
+            description: 'Deploy the learning EKS stack, or remove only its Terraform-managed resources'
+        )
+        string(
+            name: 'PUBLIC_ACCESS_CIDR',
+            defaultValue: '',
+            description: 'Your current public IPv4 address with /32, for example 203.0.113.10/32'
+        )
+        string(
+            name: 'APP_HOSTNAME',
+            defaultValue: '',
+            description: 'Hostname in an existing public Route 53 hosted zone, for example predml.example.com'
+        )
+        string(
+            name: 'ROUTE53_ZONE_ID',
+            defaultValue: '',
+            description: 'Existing public Route 53 hosted-zone ID for APP_HOSTNAME'
+        )
+        string(
+            name: 'COGNITO_DOMAIN_PREFIX',
+            defaultValue: '',
+            description: 'Globally unique Cognito hosted-UI prefix, e.g. predml-learning-aswamca'
+        )
+    }
+
+    environment {
+        AWS_ACCESS_KEY_ID     = credentials('AWS_ACCESS_KEY_ID')
+        AWS_SECRET_ACCESS_KEY = credentials('AWS_SECRET_ACCESS_KEY')
+        AWS_ACCOUNT_ID        = credentials('AWS_ACCOUNT_ID')
+        AWS_REGION            = 'ap-southeast-2'
+        TF_ROOT               = 'PredML\\AWS\\terraform\\eks-lab'
+        TF_STATE_BUCKET       = 'predml-terraform-state-ap-southeast-2'
+        TF_STATE_KEY          = 'predml/learning-eks/terraform.tfstate'
+        API_REPOSITORY        = 'predml-api'
+        UI_BUILD_TAG          = "jenkins-${BUILD_NUMBER}"
+        API_BUILD_TAG         = "aws-jenkins-${BUILD_NUMBER}"
+        LBC_HELM_VERSION      = '1.14.1'
+        TF_CLI_ARGS           = '-no-color'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Validate inputs and tools') {
+            steps {
+                bat '''
+                    @echo off
+                    if "%PUBLIC_ACCESS_CIDR%"=="" exit /b 2
+                    if "%APP_HOSTNAME%"=="" exit /b 2
+                    if "%ROUTE53_ZONE_ID%"=="" exit /b 2
+                    if "%COGNITO_DOMAIN_PREFIX%"=="" exit /b 2
+                    where aws
+                    if errorlevel 1 exit /b 1
+                    where terraform
+                    if errorlevel 1 exit /b 1
+                    where kubectl
+                    if errorlevel 1 exit /b 1
+                    where docker
+                    if errorlevel 1 exit /b 1
+                    aws sts get-caller-identity --region "%AWS_REGION%" >nul
+                    if errorlevel 1 exit /b 1
+                '''
+                bat '''
+                    @echo off
+                    powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\validate-eks-inputs.ps1
+                    if errorlevel 1 exit /b 1
+                '''
+            }
+        }
+
+        stage('Prepare remote state bucket') {
+            steps {
+                bat '''
+                    @echo off
+                    aws s3api head-bucket --bucket "%TF_STATE_BUCKET%" --region "%AWS_REGION%" >nul 2>&1
+                    if not errorlevel 1 goto :backend_ready
+
+                    aws s3api create-bucket --bucket "%TF_STATE_BUCKET%" --region "%AWS_REGION%" --create-bucket-configuration LocationConstraint="%AWS_REGION%"
+                    if errorlevel 1 exit /b 1
+                    aws s3api put-bucket-versioning --bucket "%TF_STATE_BUCKET%" --versioning-configuration Status=Enabled
+                    if errorlevel 1 exit /b 1
+                    aws s3api put-bucket-encryption --bucket "%TF_STATE_BUCKET%" --server-side-encryption-configuration "{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}"
+                    if errorlevel 1 exit /b 1
+                    aws s3api put-public-access-block --bucket "%TF_STATE_BUCKET%" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+                    if errorlevel 1 exit /b 1
+
+                    :backend_ready
+                '''
+            }
+        }
+
+        stage('Install pinned Helm') {
+            steps {
+                bat '''
+                    @echo off
+                    powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\install-helm.ps1 -ToolsDirectory "%WORKSPACE%\\tools\\helm"
+                    if errorlevel 1 exit /b 1
+                '''
+            }
+        }
+
+        stage('Terraform init and validate') {
+            steps {
+                dir("${env.TF_ROOT}") {
+                    bat '''
+                        @echo off
+                        terraform init -input=false -reconfigure -backend-config="bucket=%TF_STATE_BUCKET%" -backend-config="key=%TF_STATE_KEY%" -backend-config="region=%AWS_REGION%"
+                        if errorlevel 1 exit /b 1
+                        terraform fmt -check -recursive
+                        if errorlevel 1 exit /b 1
+                        terraform fmt -check -recursive ..\\modules\\learning-eks
+                        if errorlevel 1 exit /b 1
+                        terraform validate
+                    '''
+                }
+            }
+        }
+
+        stage('Review Terraform plan') {
+            steps {
+                dir("${env.TF_ROOT}") {
+                    bat '''
+                        @echo off
+                        if /i "%ACTION%"=="destroy" (
+                            terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                        ) else (
+                            terraform plan -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                        )
+                    '''
+                }
+                input(
+                    message: "Review the Terraform plan in the console output. This can create or destroy billable AWS resources. Continue?",
+                    ok: 'Continue'
+                )
+            }
+        }
+
+        stage('Delete app ingress before teardown') {
+            when {
+                expression { params.ACTION == 'destroy' }
+            }
+            steps {
+                bat '''
+                    @echo off
+                    powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\cleanup-eks-app.ps1 -AwsRegion "%AWS_REGION%" -ClusterName "predml-learning-eks" -HelmExe "%WORKSPACE%\\tools\\helm\\helm.exe"
+                    if errorlevel 1 exit /b 1
+                '''
+            }
+        }
+
+        stage('Apply Terraform foundation') {
+            when {
+                expression { params.ACTION == 'deploy' }
+            }
+            steps {
+                dir("${env.TF_ROOT}") {
+                    bat 'terraform apply -input=false -auto-approve tfplan'
+                }
+            }
+        }
+
+        stage('Destroy Terraform stack') {
+            when {
+                expression { params.ACTION == 'destroy' }
+            }
+            steps {
+                dir("${env.TF_ROOT}") {
+                    bat 'terraform apply -input=false -auto-approve tfplan'
+                }
+            }
+        }
+
+        stage('Build and push AWS API and UI images') {
+            when {
+                expression { params.ACTION == 'deploy' }
+            }
+            steps {
+                script {
+                    def uiRepository = bat(
+                        script: 'terraform -chdir=%TF_ROOT% output -raw ui_image_repository_uri',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    def apiRepository = bat(
+                        script: 'terraform -chdir=%TF_ROOT% output -raw api_image_repository_uri',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    withEnv([
+                        "UI_REPOSITORY_URI=${uiRepository}",
+                        "API_REPOSITORY_URI=${apiRepository}"
+                    ]) {
+                        bat '''
+                            @echo off
+                            set "ECR_REGISTRY=%AWS_ACCOUNT_ID%.dkr.ecr.%AWS_REGION%.amazonaws.com"
+                            aws ecr get-login-password --region "%AWS_REGION%" | docker login --username AWS --password-stdin "%ECR_REGISTRY%"
+                            if errorlevel 1 exit /b 1
+
+                            docker build -f PredML\\AWS\\docker\\api-eks.Dockerfile -t "%API_REPOSITORY_URI%:%API_BUILD_TAG%" PredML\\AWS
+                            if errorlevel 1 exit /b 1
+                            docker push "%API_REPOSITORY_URI%:%API_BUILD_TAG%"
+                            if errorlevel 1 exit /b 1
+
+                            docker build -f PredML\\AWS\\ui\\Dockerfile -t "%UI_REPOSITORY_URI%:%UI_BUILD_TAG%" PredML\\AWS\\ui
+                            if errorlevel 1 exit /b 1
+                            docker push "%UI_REPOSITORY_URI%:%UI_BUILD_TAG%"
+                            if errorlevel 1 exit /b 1
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Configure EKS and install Load Balancer Controller') {
+            when {
+                expression { params.ACTION == 'deploy' }
+            }
+            steps {
+                bat '''
+                    @echo off
+                    aws eks update-kubeconfig --region "%AWS_REGION%" --name predml-learning-eks
+                    if errorlevel 1 exit /b 1
+                    kubectl wait --for=condition=Ready nodes --all --timeout=15m
+                    if errorlevel 1 exit /b 1
+                '''
+                script {
+                    def clusterName = bat(
+                        script: 'terraform -chdir=%TF_ROOT% output -raw cluster_name',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    def lbcRole = bat(
+                        script: 'terraform -chdir=%TF_ROOT% output -raw load_balancer_controller_role_arn',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    withEnv([
+                        "EKS_CLUSTER_NAME=${clusterName}",
+                        "LBC_ROLE_ARN=${lbcRole}",
+                        "HELM_EXE=${env.WORKSPACE}\\tools\\helm\\helm.exe",
+                        "HELM_CHART_VERSION=${env.LBC_HELM_VERSION}"
+                    ]) {
+                        bat '''
+                            @echo off
+                            powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\install-load-balancer-controller.ps1 -HelmExe "%HELM_EXE%" -ClusterName "%EKS_CLUSTER_NAME%" -RoleArn "%LBC_ROLE_ARN%" -ChartVersion "%HELM_CHART_VERSION%"
+                            if errorlevel 1 exit /b 1
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Deploy API, UI, and public ALB') {
+            when {
+                expression { params.ACTION == 'deploy' }
+            }
+            steps {
+                script {
+                    def apiRole = bat(script: 'terraform -chdir=%TF_ROOT% output -raw api_pod_role_arn', returnStdout: true).trim().split('\r?\n')[-1]
+                    def lbcRole = bat(script: 'terraform -chdir=%TF_ROOT% output -raw load_balancer_controller_role_arn', returnStdout: true).trim().split('\r?\n')[-1]
+                    def apiRepository = bat(script: 'terraform -chdir=%TF_ROOT% output -raw api_image_repository_uri', returnStdout: true).trim().split('\r?\n')[-1]
+                    def uiRepository = bat(script: 'terraform -chdir=%TF_ROOT% output -raw ui_image_repository_uri', returnStdout: true).trim().split('\r?\n')[-1]
+                    def bucket = bat(script: 'terraform -chdir=%TF_ROOT% output -raw s3_bucket_name', returnStdout: true).trim().split('\r?\n')[-1]
+                    def mlflowArn = bat(script: 'terraform -chdir=%TF_ROOT% output -raw mlflow_tracking_server_arn', returnStdout: true).trim().split('\r?\n')[-1]
+                    def certArn = bat(script: 'terraform -chdir=%TF_ROOT% output -raw certificate_arn', returnStdout: true).trim().split('\r?\n')[-1]
+                    def cognitoUserPoolArn = bat(script: 'terraform -chdir=%TF_ROOT% output -raw cognito_user_pool_arn', returnStdout: true).trim().split('\r?\n')[-1]
+                    def cognitoClientId = bat(script: 'terraform -chdir=%TF_ROOT% output -raw cognito_app_client_id', returnStdout: true).trim().split('\r?\n')[-1]
+                    def cognitoDomain = bat(script: 'terraform -chdir=%TF_ROOT% output -raw cognito_domain', returnStdout: true).trim().split('\r?\n')[-1]
+                    withEnv([
+                        "API_ROLE_ARN=${apiRole}",
+                        "LBC_ROLE_ARN=${lbcRole}",
+                        "API_IMAGE_URI=${apiRepository}:${env.API_BUILD_TAG}",
+                        "UI_IMAGE_URI=${uiRepository}:${env.UI_BUILD_TAG}",
+                        "S3_BUCKET_NAME=${bucket}",
+                        "MLFLOW_TRACKING_SERVER_ARN=${mlflowArn}",
+                        "ACM_CERTIFICATE_ARN=${certArn}",
+                        "PUBLIC_CIDR=${params.PUBLIC_ACCESS_CIDR}",
+                        "APP_HOST=${params.APP_HOSTNAME}",
+                        "COGNITO_USER_POOL_ARN=${cognitoUserPoolArn}",
+                        "COGNITO_CLIENT_ID=${cognitoClientId}",
+                        "COGNITO_DOMAIN=${cognitoDomain}",
+                        "MANIFEST_OUTPUT=${env.WORKSPACE}\\PredML\\AWS\\k8s\\rendered"
+                    ]) {
+                        bat '''
+                            @echo off
+                            powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\deploy-app.ps1 ^
+                                -ManifestOutput "%MANIFEST_OUTPUT%" ^
+                                -ApiRoleArn "%API_ROLE_ARN%" ^
+                                -LbcRoleArn "%LBC_ROLE_ARN%" ^
+                                -ApiImageUri "%API_IMAGE_URI%" ^
+                                -UiImageUri "%UI_IMAGE_URI%" ^
+                                -AwsRegion "%AWS_REGION%" ^
+                                -S3Bucket "%S3_BUCKET_NAME%" ^
+                                -MlflowTrackingArn "%MLFLOW_TRACKING_SERVER_ARN%" ^
+                                -CertificateArn "%ACM_CERTIFICATE_ARN%" ^
+                                -PublicAccessCidr "%PUBLIC_CIDR%" ^
+                                -AppHostname "%APP_HOST%" ^
+                                -CognitoUserPoolArn "%COGNITO_USER_POOL_ARN%" ^
+                                -CognitoClientId "%COGNITO_CLIENT_ID%" ^
+                                -CognitoDomain "%COGNITO_DOMAIN%"
+                            if errorlevel 1 exit /b 1
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Publish Route 53 alias and application URL') {
+            when {
+                expression { params.ACTION == 'deploy' }
+            }
+            steps {
+                script {
+                    def lbDns = bat(
+                        script: 'kubectl get ingress predml-web -n predml -o jsonpath={.status.loadBalancer.ingress[0].hostname}',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    def lbZone = bat(
+                        script: "powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\\\AWS\\\\scripts\\\\get-alb-hosted-zone.ps1 -AwsRegion %AWS_REGION% -LoadBalancerDnsName ${lbDns}",
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    if (!lbDns || !lbZone || lbZone == 'None') {
+                        error('Could not resolve the ALB DNS name and canonical hosted-zone ID.')
+                    }
+                    withEnv(["ALB_DNS_NAME=${lbDns}", "ALB_ZONE_ID=${lbZone}"]) {
+                        dir("${env.TF_ROOT}") {
+                            bat '''
+                                @echo off
+                                terraform apply -input=false -auto-approve -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%" -var="alb_dns_name=%ALB_DNS_NAME%" -var="alb_zone_id=%ALB_ZONE_ID%"
+                            '''
+                        }
+                    }
+                    echo "PredML UI will be available at https://${params.APP_HOSTNAME}"
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            bat '''
+                @echo off
+                docker logout "%AWS_ACCOUNT_ID%.dkr.ecr.%AWS_REGION%.amazonaws.com" >nul 2>&1
+                exit /b 0
+            '''
+            archiveArtifacts artifacts: 'PredML/AWS/terraform/eks-lab/tfplan', allowEmptyArchive: true, fingerprint: true
+            deleteDir()
+        }
+        success {
+            echo "EKS lab ${params.ACTION} completed."
+        }
+        failure {
+            echo 'EKS lab pipeline failed; inspect the first failing stage and AWS/Kubernetes events.'
+        }
+    }
+}

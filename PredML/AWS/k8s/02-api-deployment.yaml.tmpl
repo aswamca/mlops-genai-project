@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: predml-api
+  namespace: predml
+  labels:
+    app.kubernetes.io/name: predml-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: predml-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: predml-api
+    spec:
+      serviceAccountName: predml-api
+      containers:
+        - name: api
+          image: "__API_IMAGE_URI__"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          env:
+            - name: AWS_REGION
+              value: "__AWS_REGION__"
+            - name: S3_BUCKET
+              value: "__S3_BUCKET__"
+            - name: MLFLOW_TRACKING_URI
+              value: "__MLFLOW_TRACKING_SERVER_ARN__"
+            - name: MLFLOW_REGISTERED_MODEL_NAME
+              value: "cost-forecaster"
+            - name: SAGEMAKER_MODEL_PACKAGE_GROUP
+              value: "predml-cost-forecaster"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi

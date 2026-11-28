@@ -1,732 +1,427 @@
-Suggested Pipeline Split
-Pipeline 1 — Training Pipeline (Weekly or on Code Change)
-01_preprocess → 02_feature_engineering → 03_feature_store → 04_train_model → 05_register_model
+PredML AWS Setup and Operations
+===============================
 
-Trigger: Weekly schedule OR when Jenkins detects a code change (git push)
+This file describes the current implementation and separates it from
+suggested future scheduling. AWS resources and SageMaker pipelines are in
+ap-southeast-2.
 
-Pipeline 2 — Batch Inference (Scheduled — Daily/Weekly)
-06_batch_inference
 
-Trigger: EventBridge schedule (e.g. every day at 2 AM)
+Current Architecture
+--------------------
 
-Pipeline 3 — Model Monitoring (Scheduled — Daily)
-08_model_monitoring
+- Terraform provisions S3, ECR, IAM, SageMaker MLflow Tracking Server,
+  SageMaker Feature Store, and EventBridge schedules.
+- Jenkins builds and pushes the batch and realtime API ECR images.
+- SageMaker Pipelines run the AWS stages from the batch image.
+- MLflow is the authoritative model registry and champion selector.
+- Stage 11 copies the MLflow champion into SageMaker Model Registry with
+  PendingManualApproval. Approval-to-endpoint automation is not implemented.
+- Batch inference loads the MLflow champion. It does not load a model package
+  from SageMaker Model Registry.
+- The realtime API is a FastAPI application intended to run on EKS. The EKS
+  GUI/API deployment is automated by `cicd/Jenkinsfile-eks` with its separate
+  Terraform root under `PredML/AWS/terraform/eks-lab`; the original Terraform
+  root continues to own the shared SageMaker, S3, IAM, and API ECR resources.
 
-Trigger: EventBridge schedule (e.g. every day after batch inference)
 
-On-Demand Jobs (Manual trigger only)
-09_forecast   → triggered manually or after specific events
-10_rollback   → triggered manually when monitoring detects issues
+Jenkins and Image Builds
+------------------------
 
-Implementation
-1. Training Pipeline (Jenkins triggered — weekly or on git push)
-// Jenkinsfile — Training Pipeline
-// Triggers: weekly cron OR git push to main branch
-pipeline {
-    agent any
+Jenkins jobs use the Jenkinsfiles in cicd/:
+
+- Jenkinsfile-batch builds and pushes predml-batch and predml-api images.
+  BUILD_TARGET can be auto, batch, api, or both. The default auto option uses
+  changed files to select affected images. GitHub push triggering requires a
+  reachable Jenkins webhook and the GitHub plugin.
+- Jenkinsfile.terraform accepts TF_ACTION=plan, apply, or destroy. On apply,
+  it runs Terraform and then registers or updates the SageMaker pipeline
+  definitions. Terraform may report "No changes" to AWS infrastructure while
+  the later pipeline-registration stage still updates SageMaker definitions.
+- Jenkinsfile-sagemaker-trigger starts training, waits for completion, checks
+  whether the MLflow champion was promoted, and then requests inference runs.
+  The SageMaker realtime pipeline name in that Jenkinsfile is not currently
+  registered by register_pipelines.py. Do not treat it as an active
+  SageMaker-hosted endpoint or deployment flow.
+
+The batch Docker image contains PredML/AWS/src scripts. Its Docker entrypoint
+reads the STAGE environment variable from each SageMaker Processing job and
+runs /app/PredML/src/${STAGE}.py. The pipeline definitions set STAGE, for
+example 08_model_monitoring. Container arguments can select a script action,
+such as baseline.
+
+
+Registered SageMaker Pipelines
+------------------------------
+
+The registration script is:
+  PredML/AWS/pipelines/register_pipelines.py
+
+The Terraform Jenkins apply job invokes it and currently registers:
+
+- PredML-Training-Pipeline:
+  01_preprocess -> 02_feature_engineering -> 03_feature_store ->
+  04_train_model -> 05_register_model -> 11_register_sagemaker_model
+- PredML-Batch-Inference-Pipeline:
+  06_batch_inference
+- PredML-Monitoring-Pipeline:
+  08_model_monitoring (normal drift monitoring)
+- PredML-Rollback-Pipeline:
+  10_rollback
+- PredML-Monitoring-Baseline-Pipeline:
+  08_model_monitoring with the "baseline" container argument
+
+The baseline pipeline is a one-time/manual setup job. After the updated
+registration script is pushed and the Terraform Jenkins job is run with
+TF_ACTION=apply, start PredML-Monitoring-Baseline-Pipeline manually from the
+SageMaker Pipelines console. It reads the offline feature data produced by
+stage 03 and writes baseline statistics and constraints under the S3
+monitoring/baseline/ prefix. Run normal monitoring only after the baseline
+execution succeeds.
+
+Do not rebuild the batch image solely for a change to pipeline registration
+or ContainerArguments. Rebuild and push the batch image when a Python stage
+or the Dockerfile changes.
+
+
+Training, Model Registration, and Inference
+-------------------------------------------
+
+The training pipeline runs stages 01 through 05 and then stage 11:
+
+- Stage 05 keeps the existing MLflow registration and champion decision.
+- Stage 11 mirrors the current MLflow champion into SageMaker Model Registry
+  as PendingManualApproval.
+- A SageMaker package version and its MLflow model version are different
+  version numbers. The package metadata records the MLflow version.
+- No endpoint is created when a package is approved. Approval-triggered
+  deployment is future work.
+
+Stage 06 batch inference resolves the MLflow cost-forecaster@champion alias,
+loads that model from the SageMaker MLflow Tracking Server, and writes
+predictions to S3. Registering a copy in SageMaker Model Registry does not
+change the model loaded by stage 06.
+
+To run training or an inference pipeline manually, use the configured Jenkins
+trigger job or start the pipeline execution from the SageMaker console. The
+training-and-gate Jenkins job only starts inference when the MLflow champion
+promotion marker changes. A manually changed MLflow alias does not itself
+write that marker or automatically launch inference.
+
+
+Monitoring Baseline and Schedule
+--------------------------------
+
+The baseline is a fixed reference for drift checks. Create it initially with
+PredML-Monitoring-Baseline-Pipeline. Do not recreate it for each new data
+batch. Refresh it deliberately when the production model/reference data
+changes; associating baselines with deployed model versions is future
+improvement.
+
+Terraform currently configures EventBridge Scheduler for:
+
+- Batch inference: cron(0 2 * * ? *).
+- Monitoring: cron(0 4 * * ? *).
+
+These are AWS cron expressions in the Terraform EventBridge module. Confirm
+the schedule timezone and execution times in the AWS console before relying
+on them operationally. The baseline pipeline is not on a recurring schedule.
+Monitoring will fail until the baseline files exist in S3.
+
+
+Future Scheduling Option: Weekly Training Cron
+----------------------------------------------
+
+Training is currently started manually through the Jenkins trigger job; the
+image build job is configured for GitHub push events. A weekly training cron
+is a future option, not an enabled trigger today. When ready, add a Jenkins
+cron trigger to the training-and-gate job, for example:
 
     triggers {
-        // Run every Sunday at midnight
+        // Example only: run at midnight every Sunday (Jenkins controller time).
         cron('0 0 * * 0')
-        // Also triggers on git push automatically via webhook
     }
 
-    environment {
-        AWS_REGION     = 'ap-southeast-2'
-        AWS_ACCOUNT_ID = '<your-account-id>'
-    }
-
-    stages {
-        stage('Build & Push predml-batch') {
-            // Only rebuild image if code changed
-            when { changeset "src/**" }
-            steps {
-                sh '''
-                    aws ecr get-login-password --region $AWS_REGION | \
-                    docker login --username AWS --password-stdin \
-                    $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
-
-                    docker build -t predml-batch:latest -f docker/Dockerfile.batch .
-                    docker push \
-                    $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/predml-batch:latest
-                '''
-            }
-        }
-
-        stage('Trigger Training Pipeline') {
-            steps {
-                sh '''
-                    aws sagemaker start-pipeline-execution \
-                        --pipeline-name PredML-Training-Pipeline \
-                        --region $AWS_REGION
-                '''
-            }
-        }
-    }
-}
-
-2. SageMaker Pipeline Definitions
-Training Pipeline (Stages 01–05)
-# training_pipeline.py
-from sagemaker.workflow.pipeline import Pipeline
-from sagemaker.workflow.steps import ProcessingStep
-from sagemaker.processing import ScriptProcessor, ProcessingInput, ProcessingOutput
-
-def make_processor(stage: str):
-    return ScriptProcessor(
-        image_uri=ECR_BATCH_IMAGE,
-        role=ROLE,
-        instance_type="ml.t3.medium",
-        instance_count=1,
-        env={
-            "STAGE":               stage,
-            "S3_BUCKET":           S3_BUCKET,
-            "MLFLOW_TRACKING_URI": MLFLOW_URI,
-            "AWS_DEFAULT_REGION":  REGION
-        }
-    )
-
-# Define steps
-step_preprocess    = ProcessingStep(name="Preprocess",
-                        processor=make_processor("01_preprocess"), ...)
-step_feature_eng   = ProcessingStep(name="FeatureEngineering",
-                        processor=make_processor("02_feature_engineering"), ...)
-step_feature_store = ProcessingStep(name="FeatureStore",
-                        processor=make_processor("03_feature_store"), ...)
-step_train         = ProcessingStep(name="TrainModel",
-                        processor=make_processor("04_train_model"), ...)
-step_register      = ProcessingStep(name="RegisterModel",
-                        processor=make_processor("05_register_model"), ...)
-
-# Training pipeline — stages 01 to 05 only
-training_pipeline = Pipeline(
-    name="PredML-Training-Pipeline",
-    steps=[
-        step_preprocess,
-        step_feature_eng,
-        step_feature_store,
-        step_train,
-        step_register
-    ]
-)
-training_pipeline.upsert(role_arn=ROLE)
-
-Batch Inference Pipeline (Stage 06 only)
-# batch_inference_pipeline.py
-step_batch_inference = ProcessingStep(
-    name="BatchInference",
-    processor=make_processor("06_batch_inference"),
-    inputs=[ProcessingInput(
-        source=f"{S3_BUCKET}/input/batch_input.csv",
-        destination="/opt/ml/processing/input"
-    )],
-    outputs=[ProcessingOutput(
-        source="/opt/ml/processing/output",
-        destination=f"{S3_BUCKET}/output/"
-    )]
-)
-
-batch_pipeline = Pipeline(
-    name="PredML-Batch-Inference-Pipeline",
-    steps=[step_batch_inference]
-)
-batch_pipeline.upsert(role_arn=ROLE)
-
-Monitoring Pipeline (Stage 08 only)
-# monitoring_pipeline.py
-step_monitoring = ProcessingStep(
-    name="ModelMonitoring",
-    processor=make_processor("08_model_monitoring"),
-    inputs=[
-        ProcessingInput(
-            source=f"{S3_BUCKET}/output/batch_predictions.csv",
-            destination="/opt/ml/processing/input/predictions"
-        ),
-        ProcessingInput(
-            source=f"{S3_BUCKET}/input/raw_data.csv",
-            destination="/opt/ml/processing/input/baseline"
-        )
-    ],
-    outputs=[ProcessingOutput(
-        source="/opt/ml/processing/output",
-        destination=f"{S3_BUCKET}/monitoring/"
-    )]
-)
-
-monitoring_pipeline = Pipeline(
-    name="PredML-Monitoring-Pipeline",
-    steps=[step_monitoring]
-)
-monitoring_pipeline.upsert(role_arn=ROLE)
-
-3. EventBridge Schedules for Batch & Monitoring
-Use Amazon EventBridge to trigger SageMaker pipelines on a schedule — no Jenkins needed for these.
-
-Step-by-step in Console:
-Open EventBridge Console  → Schedules → Create schedule
-
-For Batch Inference (runs daily at 2 AM):
-
-Schedule name: predml-batch-inference-schedule
-Schedule pattern: Recurring schedule → Cron: 0 2 * * ? *
-Target: SageMaker Pipeline → select PredML-Batch-Inference-Pipeline
-IAM role: create new (EventBridge needs permission to start pipeline)
-For Monitoring (runs daily at 4 AM — after batch completes):
-
-Schedule name: predml-monitoring-schedule
-Schedule pattern: Cron: 0 4 * * ? *
-Target: SageMaker Pipeline → select PredML-Monitoring-Pipeline
-4. Auto-trigger Rollback from Monitoring
-If 08_model_monitoring.py detects drift, it can automatically trigger the rollback job:
-
-# Inside 08_model_monitoring.py — trigger rollback if drift detected
-import boto3
-
-def trigger_rollback_if_needed(drift_score: float, threshold: float = 0.15):
-    if drift_score > threshold:
-        print(f"Drift detected ({drift_score:.3f}) — triggering rollback pipeline")
-        sm_client = boto3.client("sagemaker", region_name="ap-southeast-2")
-        sm_client.start_pipeline_execution(
-            PipelineName="PredML-Rollback-Pipeline"
-        )
-
-Complete Scheduling Overview
-Every Sunday midnight (Jenkins cron / git push)
-    └── PredML-Training-Pipeline
-            01_preprocess
-            02_feature_engineering
-            03_feature_store
-            04_train_model  ──→ MLflow tracking
-            05_register_model
-
-Every day at 2:00 AM (EventBridge)
-    └── PredML-Batch-Inference-Pipeline
-            06_batch_inference ──→ batch_predictions.csv → S3
-
-Every day at 4:00 AM (EventBridge)
-    └── PredML-Monitoring-Pipeline
-            08_model_monitoring
-                └── if drift > threshold
-                        └── trigger PredML-Rollback-Pipeline (10_rollback)
-
-Manual / On-demand
-    └── 09_forecast   (run anytime via console or Jenkins)
-    └── 10_rollback   (auto from monitoring OR manual)
-
-Summary of Your 4 SageMaker Pipelines
-Pipeline	Stages	Trigger
-PredML-Training-Pipeline	01 → 02 → 03 → 04 → 05	Weekly cron + git push
-PredML-Batch-Inference-Pipeline	06	Daily 2 AM (EventBridge)
-PredML-Monitoring-Pipeline	08	Daily 4 AM (EventBridge)
-PredML-Rollback-Pipeline	10	Auto from monitoring or manual
-And 09_forecast runs as a standalone on-demand job.
-
-Would you like help setting up the EventBridge schedules in the console, or would you like to start updating your config.py to support all S3 paths and environment variables needed across all these pipelines?
-
-Terraform
-
-Your Recommended Terraform Module Structure
-predml-infra/                          ← in my mlops-genai-project repo GitHub repo
-├── main.tf                            ← calls all modules
-├── variables.tf                       ← global variables
-├── outputs.tf                         ← outputs from all modules
-├── terraform.tfvars                   ← your actual values (gitignored)
-├── terraform.tfvars.example           ← template to commit to git
-├── backend.tf                         ← S3 remote state config
-│
-└── modules/ seprate repo for terrafom modules
-    ├── s3/
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    ├── ecr/
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    ├── iam/
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    ├── sagemaker/
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    └── eventbridge/
-        ├── main.tf
-        ├── variables.tf
-        └── outputs.tf
-
-Terraform Files
-backend.tf — Remote State in S3
-terraform {
-  backend "s3" {
-    bucket  = "predml-terraform-state-ap-southeast-2"
-    key     = "predml/terraform.tfstate"
-    region  = "ap-southeast-2"
-    encrypt = true
-  }
-
-  required_providers {
-    aws = {
-      source  = "hashicorp/aws"
-      version = "~> 5.0"
-    }
-  }
-}
-
-provider "aws" {
-  region = var.aws_region
-}
-
-variables.tf — Global Variables
-variable "aws_region" {
-  default = "ap-southeast-2"
-}
-
-variable "project_name" {
-  default = "predml"
-}
-
-variable "s3_bucket_name" {
-  description = "Main data bucket name"
-}
-
-variable "ecr_batch_repo" {
-  default = "predml-batch"
-}
-
-variable "ecr_api_repo" {
-  default = "predml-api"
-}
-
-variable "sagemaker_role_name" {
-  default = "PredML-SageMaker-ExecutionRole"
-}
-
-variable "mlflow_server_name" {
-  default = "predml-mlflow-tracker"
-}
-
-variable "feature_group_name" {
-  default = "predml-feature-group"
-}
-
-terraform.tfvars.example — Commit This to Git
-aws_region     = "ap-southeast-2"
-project_name   = "predml"
-s3_bucket_name = "predml-data-ap-southeast-2"
-
-main.tf — Calls All Modules
-module "s3" {
-  source      = "./modules/s3"
-  bucket_name = var.s3_bucket_name
-  project     = var.project_name
-}
-
-module "ecr" {
-  source         = "./modules/ecr"
-  batch_repo     = var.ecr_batch_repo
-  api_repo       = var.ecr_api_repo
-  project        = var.project_name
-}
-
-module "iam" {
-  source      = "./modules/iam"
-  role_name   = var.sagemaker_role_name
-  s3_bucket   = module.s3.bucket_arn
-  project     = var.project_name
-}
-
-module "sagemaker" {
-  source             = "./modules/sagemaker"
-  execution_role_arn = module.iam.sagemaker_role_arn
-  s3_bucket          = var.s3_bucket_name
-  mlflow_server_name = var.mlflow_server_name
-  feature_group_name = var.feature_group_name
-  project            = var.project_name
-}
-
-module "eventbridge" {
-  source             = "./modules/eventbridge"
-  sagemaker_role_arn = module.iam.sagemaker_role_arn
-  project            = var.project_name
-  aws_region         = var.aws_region
-  aws_account_id     = data.aws_caller_identity.current.account_id
-}
-
-data "aws_caller_identity" "current" {}
-
-outputs.tf
-output "s3_bucket_name" {
-  value = module.s3.bucket_name
-}
-
-output "ecr_batch_uri" {
-  value = module.ecr.batch_repo_uri
-}
-
-output "ecr_api_uri" {
-  value = module.ecr.api_repo_uri
-}
-
-output "sagemaker_role_arn" {
-  value = module.iam.sagemaker_role_arn
-}
-
-output "mlflow_tracking_uri" {
-  value = module.sagemaker.mlflow_tracking_uri
-}
-
-Module Files
-modules/s3/main.tf
-resource "aws_s3_bucket" "predml_data" {
-  bucket = var.bucket_name
-
-  tags = {
-    Project = var.project
-  }
-}
-
-resource "aws_s3_bucket_versioning" "predml_data" {
-  bucket = aws_s3_bucket.predml_data.id
-  versioning_configuration {
-    status = "Enabled"
-  }
-}
-
-# Create all required folders as empty objects
-locals {
-  folders = [
-    "input/",
-    "processed/",
-    "features/",
-    "models/",
-    "output/",
-    "monitoring/",
-    "mlflow-artifacts/"
-  ]
-}
-
-resource "aws_s3_object" "folders" {
-  for_each = toset(local.folders)
-  bucket   = aws_s3_bucket.predml_data.id
-  key      = each.value
-  content  = ""
-}
-
-modules/s3/variables.tf
-variable "bucket_name" {}
-variable "project"     {}
-
-modules/s3/outputs.tf
-output "bucket_name" {
-  value = aws_s3_bucket.predml_data.bucket
-}
-output "bucket_arn" {
-  value = aws_s3_bucket.predml_data.arn
-}
-
-modules/ecr/main.tf
-resource "aws_ecr_repository" "predml_batch" {
-  name                 = var.batch_repo
-  image_tag_mutability = "MUTABLE"
-
-  image_scanning_configuration {
-    scan_on_push = true
-  }
-
-  tags = { Project = var.project }
-}
-
-resource "aws_ecr_repository" "predml_api" {
-  name                 = var.api_repo
-  image_tag_mutability = "MUTABLE"
-
-  image_scanning_configuration {
-    scan_on_push = true
-  }
-
-  tags = { Project = var.project }
-}
-
-modules/ecr/variables.tf
-variable "batch_repo" {}
-variable "api_repo"   {}
-variable "project"    {}
-
-modules/ecr/outputs.tf
-output "batch_repo_uri" {
-  value = aws_ecr_repository.predml_batch.repository_url
-}
-output "api_repo_uri" {
-  value = aws_ecr_repository.predml_api.repository_url
-}
-
-modules/iam/main.tf
-resource "aws_iam_role" "sagemaker_execution" {
-  name = var.role_name
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "sagemaker.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-    }]
-  })
-
-  tags = { Project = var.project }
-}
-
-resource "aws_iam_role_policy_attachment" "sagemaker_full" {
-  role       = aws_iam_role.sagemaker_execution.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSageMakerFullAccess"
-}
-
-resource "aws_iam_role_policy_attachment" "s3_full" {
-  role       = aws_iam_role.sagemaker_execution.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonS3FullAccess"
-}
-
-resource "aws_iam_role_policy_attachment" "ecr_full" {
-  role       = aws_iam_role.sagemaker_execution.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryFullAccess"
-}
-
-# IAM role for EventBridge to trigger SageMaker pipelines
-resource "aws_iam_role" "eventbridge_sagemaker" {
-  name = "${var.project}-eventbridge-sagemaker-role"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "scheduler.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-    }]
-  })
-}
-
-resource "aws_iam_role_policy" "eventbridge_sagemaker_policy" {
-  role = aws_iam_role.eventbridge_sagemaker.name
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = "sagemaker:StartPipelineExecution"
-      Resource = "*"
-    }]
-  })
-}
-
-modules/iam/outputs.tf
-output "sagemaker_role_arn" {
-  value = aws_iam_role.sagemaker_execution.arn
-}
-output "eventbridge_role_arn" {
-  value = aws_iam_role.eventbridge_sagemaker.arn
-}
-
-modules/sagemaker/main.tf
-resource "aws_sagemaker_mlflow_tracking_server" "predml" {
-  tracking_server_name = var.mlflow_server_name
-  artifact_store_uri   = "s3://${var.s3_bucket}/mlflow-artifacts/"
-  role_arn             = var.execution_role_arn
-  tracking_server_size = "Small"
-
-  tags = { Project = var.project }
-}
-
-resource "aws_sagemaker_feature_group" "predml" {
-  feature_group_name             = var.feature_group_name
-  record_identifier_feature_name = "record_id"
-  event_time_feature_name        = "event_time"
-  role_arn                       = var.execution_role_arn
-
-  # Define your features here — update to match your actual columns
-  feature_definition {
-    feature_name = "record_id"
-    feature_type = "Integral"
-  }
-
-  feature_definition {
-    feature_name = "event_time"
-    feature_type = "String"
-  }
-
-  feature_definition {
-    feature_name = "feature_1"
-    feature_type = "Fractional"
-  }
-
-  offline_store_config {
-    s3_storage_config {
-      s3_uri = "s3://${var.s3_bucket}/features/"
-    }
-  }
-
-  tags = { Project = var.project }
-}
-
-modules/sagemaker/outputs.tf
-output "mlflow_tracking_uri" {
-  value = aws_sagemaker_mlflow_tracking_server.predml.tracking_server_url
-}
-output "feature_group_name" {
-  value = aws_sagemaker_feature_group.predml.feature_group_name
-}
-
-modules/eventbridge/main.tf
-# Batch Inference — daily 2 AM
-resource "aws_scheduler_schedule" "batch_inference" {
-  name = "${var.project}-batch-inference-schedule"
-
-  flexible_time_window {
-    mode = "OFF"
-  }
-
-  schedule_expression = "cron(0 2 * * ? *)"
-
-  target {
-    arn      = "arn:aws:sagemaker:${var.aws_region}:${var.aws_account_id}:pipeline/PredML-Batch-Inference-Pipeline"
-    role_arn = var.sagemaker_role_arn
-
-    sagemaker_pipeline_parameters {
-      pipeline_parameter_list = []
-    }
-  }
-}
-
-# Monitoring — daily 4 AM
-resource "aws_scheduler_schedule" "monitoring" {
-  name = "${var.project}-monitoring-schedule"
-
-  flexible_time_window {
-    mode = "OFF"
-  }
-
-  schedule_expression = "cron(0 4 * * ? *)"
-
-  target {
-    arn      = "arn:aws:sagemaker:${var.aws_region}:${var.aws_account_id}:pipeline/PredML-Monitoring-Pipeline"
-    role_arn = var.sagemaker_role_arn
-
-    sagemaker_pipeline_parameters {
-      pipeline_parameter_list = []
-    }
-  }
-}
-
-Jenkins Pipeline for Terraform
-jenkins/Jenkinsfile.terraform
-pipeline {
-    agent any
-
-    environment {
-        AWS_ACCESS_KEY_ID     = credentials('AWS_ACCESS_KEY_ID')
-        AWS_SECRET_ACCESS_KEY = credentials('AWS_SECRET_ACCESS_KEY')
-        AWS_REGION            = 'ap-southeast-2'
-        TF_VAR_s3_bucket_name = 'predml-data-ap-southeast-2'
-    }
-
-    parameters {
-        choice(
-            name: 'TF_ACTION',
-            choices: ['plan', 'apply', 'destroy'],
-            description: 'Terraform action to run'
-        )
-    }
-
-    stages {
-        stage('Checkout') {
-            steps {
-                git branch: 'main',
-                    url: 'https://github.com/<your-org>/predml-infra.git',
-                    credentialsId: 'github-credentials'
-            }
-        }
-
-        stage('Install Terraform') {
-            steps {
-                sh '''
-                    if ! command -v terraform &> /dev/null; then
-                        curl -fsSL https://releases.hashicorp.com/terraform/1.7.0/terraform_1.7.0_linux_amd64.zip \
-                            -o terraform.zip
-                        unzip terraform.zip
-                        sudo mv terraform /usr/local/bin/
-                    fi
-                    terraform version
-                '''
-            }
-        }
-
-        stage('Terraform Init') {
-            steps {
-                sh '''
-                    terraform init \
-                        -backend-config="bucket=predml-terraform-state-ap-southeast-2" \
-                        -backend-config="key=predml/terraform.tfstate" \
-                        -backend-config="region=$AWS_REGION"
-                '''
-            }
-        }
-
-        stage('Terraform Validate') {
-            steps {
-                sh 'terraform validate'
-            }
-        }
-
-        stage('Terraform Plan') {
-            steps {
-                sh '''
-                    terraform plan \
-                        -var-file="terraform.tfvars" \
-                        -out=tfplan
-                '''
-            }
-        }
-
-        stage('Approval — Apply/Destroy Only') {
-            when {
-                expression { params.TF_ACTION in ['apply', 'destroy'] }
-            }
-            steps {
-                // Pauses pipeline — requires manual approval in Jenkins UI
-                input message: "Approve Terraform ${params.TF_ACTION}?",
-                      ok: "Yes, proceed"
-            }
-        }
-
-        stage('Terraform Apply') {
-            when {
-                expression { params.TF_ACTION == 'apply' }
-            }
-            steps {
-                sh 'terraform apply -auto-approve tfplan'
-            }
-        }
-
-        stage('Terraform Destroy') {
-            when {
-                expression { params.TF_ACTION == 'destroy' }
-            }
-            steps {
-                sh '''
-                    terraform destroy \
-                        -var-file="terraform.tfvars" \
-                        -auto-approve
-                '''
-            }
-        }
-    }
-
-    post {
-        success {
-            echo "Terraform ${params.TF_ACTION} completed successfully"
-        }
-        failure {
-            echo "Terraform ${params.TF_ACTION} failed — check logs"
-        }
-    }
-}
+Before enabling it, decide the intended timezone, verify data readiness, and
+confirm that the training-and-gate job will not overlap another run. Keep
+GitHub push triggering for image builds separate from scheduled model
+training. EventBridge currently schedules batch inference and monitoring;
+it does not schedule weekly training.
+
+
+Manual Realtime Inference Deployment with a GUI on EKS
+------------------------------------------------------
+
+This is a manual deployment guide for FastAPI on EKS, not an automated
+Terraform deployment. It does not create a SageMaker real-time endpoint.
+The API listens on port 8000 and exposes:
+
+    GET  /health
+    POST /predict
+    POST /forecast
+
+1. Select the existing API image
+
+   The Jenkins image pipeline already publishes the API image to the
+   Terraform-created predml-api ECR repository. Select an immutable Jenkins
+   build tag in ECR and deploy that image; do not create a separate repository
+   or rebuild/push the image for this setup. Build a new API image with
+   BUILD_TARGET=api only when the API code changes. Ensure the EKS node role
+   or pod identity can pull the selected tag.
+
+2. Prepare private EKS access
+
+   Use a dedicated VPC with private EKS nodes and an internal ALB. Route the
+   company intranet to the VPC through existing private network connectivity,
+   such as Direct Connect. End users do not need
+   individual AWS Client VPN access when already on the company network.
+   Keep the EKS API private where possible and allow administration only from
+   the approved corporate network or a controlled admin environment. Install
+   or verify the AWS Load Balancer Controller and create a namespace such as
+   predml.
+
+   Use company SSO through a corporate identity provider federated to Cognito
+   (or another approved OIDC provider). If using Cognito-managed accounts,
+   disable self-service sign-up and provision only approved users. Configure
+   an HTTPS ALB listener to authenticate every UI/API route before forwarding
+   traffic. Separately enforce authorization in the API using verified
+   identity/group claims from the corporate IdP: Ops may run predictions; HR
+   and other unauthorized groups must be denied. Validate ALB-signed identity
+   data or independently validate the IdP token; never trust a user-supplied
+   role header. ALB authentication alone does not enforce these roles.
+   Keep API and GUI Services as ClusterIP; do not expose a public
+   LoadBalancer Service or public ALB.
+
+   The current API/UI deployment does not yet implement this Ops-versus-HR
+   authorization or the planned SageMaker-approved endpoint flow. Treat those
+   as required implementation and verification steps before production use.
+
+   The internal ALB must be able to reach Cognito's token and user-info
+   endpoints. AWS documents NAT as one way to provide this outbound access;
+   the ALB remains internal. Use a private Route 53 record and an ACM
+   certificate that covers the private application hostname. Restrict ALB
+   inbound traffic to company intranet CIDR ranges. Configure corporate DNS
+   forwarding and Route 53 Resolver inbound endpoints as needed to resolve
+   the private Route 53 record; do not publish a public record for the
+   application.
+
+   For private subnet egress, configure controlled NAT or required VPC
+   endpoints. ECR image pulls require ECR API/registry connectivity and access
+   to S3 for image layers. Add endpoints for other AWS services used by the
+   nodes/pods where appropriate.
+
+   Existing files in PredML/k8s are local-development examples and need
+   adaptation before use in EKS:
+
+   - Replace predml-local/api:latest with the immutable ECR image URI.
+   - Remove local-development PVC assumptions; use the application's S3
+     behavior or appropriate production storage.
+   - Do not configure the local http://mlflow:5000 URL.
+   - Store secrets in Kubernetes Secrets or an AWS Secrets Manager integration,
+     not in a committed ConfigMap.
+
+3. Configure API runtime and IAM
+
+   Configure the API Deployment with:
+
+       AWS_REGION=<region>
+       S3_BUCKET=<Terraform-created-bucket>
+       S3_PREFIX=<optional-prefix>
+       MLFLOW_TRACKING_URI=<Terraform-output-mlflow_tracking_server_arn>
+
+   Use a pod identity/IRSA role with only the required S3 and SageMaker
+   MLflow permissions. Do not put long-lived AWS access keys in the pod.
+   Configure liveness and readiness probes to call GET /health; the response
+   reports the loaded model version.
+
+4. Deploy the API Service and GUI
+
+   Expose the API internally with a Kubernetes ClusterIP Service on port
+   8000. Deploy the GUI as a separate application and ClusterIP Service. The
+   GUI can call an internal API URL such as:
+
+       http://predml-api.predml.svc.cluster.local:8000
+
+   For a browser GUI, route GUI and API through the same internal hostname
+   where possible, using a GUI web-server reverse proxy for an /api path, or
+   use a separate internal API hostname with Cognito authentication too.
+   Avoid broad CORS origins. The GUI should call POST /predict and POST
+   /forecast with the API's documented request fields.
+
+5. Configure ALB Ingress and DNS
+
+   Create an Ingress handled by AWS Load Balancer Controller with internal
+   scheme, HTTPS listener on port 443, ACM certificate, IP target mode, and
+   Cognito authentication before forwarding all user-facing routes. ALB
+   path rules do not rewrite paths; use a GUI reverse proxy or a separate
+   internal API hostname. Use /health for target health checks and verify
+   targets are healthy.
+
+   In Route 53, create an Alias A record in a private hosted zone associated
+   with the VPC. Ensure the ACM certificate covers that private hostname.
+   Test with an Ops user and an HR user on the company network: Ops should be
+   authorized and HR denied by API role checks. Also verify a device outside
+   the company network cannot reach the internal ALB and that API routes have
+   no unauthenticated bypass.
+
+6. Validate and roll out new champions
+
+   Test the HTTPS health route and confirm the expected model version. Test
+   prediction and forecast requests from the GUI; inspect EKS pod and ALB
+   target health logs if requests fail. The API loads the MLflow champion at
+   startup, so roll out/restart the API Deployment after champion promotion,
+   then verify every ready pod reports the expected version.
+
+The detailed GUI/API contract and console walkthrough are also in the root
+README under "Manual realtime inference deployment with a GUI on EKS".
+
+
+AWS UI/EKS deployment
+---------------------
+
+The public, IP-restricted learning stack is implemented under PredML/AWS:
+
+- terraform/eks-lab: separate Terraform root and remote state for the
+  disposable VPC, NAT, EKS, ACM, Route 53, Cognito, IAM, and UI ECR.
+- terraform/modules/learning-eks: reusable networking, EKS, IAM, ACM,
+  Route 53, and Cognito modules.
+- k8s/: namespace, API/UI Services and Deployments, service accounts, and
+  public ALB Ingress templates.
+- docker/ and ui/: AWS-compatible API image and static web UI image.
+- scripts/: renders Terraform outputs and Jenkins parameters into manifests.
+- cicd/Jenkinsfile-eks: reviewable deploy/destroy pipeline. It installs the
+  AWS Load Balancer Controller with Helm, then deploys the application.
+
+See PredML/AWS/terraform/eks-lab/README.md for prerequisites, parameter
+values, expected one-time setup, sign-in user creation, and teardown details.
+
+    ### Run book ###
+    #!/usr/bin/env bash
+# deploy-runbook.sh
+# Complete step-by-step commands from zero to validated inference.
+# Run each block manually — do not pipe this whole file to bash.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── PREREQUISITES ─────────────────────────────────────────────────────────────
+# aws CLI v2, terraform >= 1.7, kubectl, helm >= 3, jq
+
+# ── 0. Get your public IP ─────────────────────────────────────────────────────
+MY_IP=$(curl -s https://checkip.amazonaws.com)
+echo "my_public_ip = \"${MY_IP}/32\""   # paste into terraform.tfvars
+
+# ── 1. Download the LBC IAM policy ───────────────────────────────────────────
+curl -o infrastructure/modules/iam/lbc_iam_policy.json \
+  https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v2.8.1/docs/install/iam_policy.json
+
+# ── 2. Initialise Terraform remote state ─────────────────────────────────────
+# Create the S3 bucket and DynamoDB lock table first (one-time):
+# aws s3 mb s3://predml-tfstate-ap-southeast-2 --region ap-southeast-2
+# aws dynamodb create-table --table-name predml-tfstate-lock \
+#   --attribute-definitions AttributeName=LockID,AttributeType=S \
+#   --key-schema AttributeName=LockID,KeyType=HASH \
+#   --billing-mode PAY_PER_REQUEST --region ap-southeast-2
+
+cd infrastructure/terraform
+terraform init \
+  -backend-config="bucket=predml-tfstate-ap-southeast-2" \
+  -backend-config="key=predml/learning/terraform.tfstate" \
+  -backend-config="region=ap-southeast-2" \
+  -backend-config="dynamodb_table=predml-tfstate-lock"
+
+# ── 3. First apply: networking + IAM + EKS + ACM + Cognito ───────────────────
+# Skip the Route 53 ALB record on the first apply (ALB doesn't exist yet).
+# Comment out the aws_route53_record.app resource in modules/route53/main.tf
+# OR pass empty alb_dns_name / alb_zone_id variables.
+
+terraform plan -out=tfplan
+terraform apply tfplan
+
+# ── 4. Configure kubectl ──────────────────────────────────────────────────────
+CLUSTER=$(terraform output -raw cluster_name)
+aws eks update-kubeconfig --region ap-southeast-2 --name "$CLUSTER"
+kubectl get nodes   # should show 2 Ready nodes
+
+# ── 5. Create the API secret (never commit values) ───────────────────────────
+S3_BUCKET="YOUR_PREDML_BUCKET"
+MLFLOW_ARN=$(terraform output -raw mlflow_tracking_server_arn 2>/dev/null || echo "YOUR_MLFLOW_ARN")
+
+kubectl apply -f k8s/00-namespace.yaml
+
+kubectl create secret generic predml-api-config \
+  --namespace predml \
+  --from-literal=s3_bucket="$S3_BUCKET" \
+  --from-literal=mlflow_tracking_uri="$MLFLOW_ARN"
+
+# ── 6. Deploy API and GUI ─────────────────────────────────────────────────────
+# Edit k8s/01-api-deployment.yaml and k8s/02-gui-deployment.yaml:
+# replace <BUILD_NUMBER> with the immutable ECR tag from Jenkins.
+
+kubectl apply -f k8s/01-api-deployment.yaml
+kubectl apply -f k8s/02-gui-deployment.yaml
+kubectl rollout status deployment/predml-api -n predml
+kubectl rollout status deployment/predml-ui  -n predml
+
+# ── 7. Fill in Ingress placeholders and deploy ────────────────────────────────
+ACM_ARN=$(terraform output -raw acm_certificate_arn)
+COGNITO_POOL_ARN=$(aws cognito-idp describe-user-pool \
+  --user-pool-id "$(terraform output -raw cognito_user_pool_id)" \
+  --query 'UserPool.Arn' --output text)
+COGNITO_CLIENT=$(terraform output -raw cognito_app_client_id)
+COGNITO_DOMAIN=$(terraform output -raw cognito_domain | cut -d. -f1)
+ALB_SG=$(terraform output -raw alb_sg_id 2>/dev/null || echo "YOUR_ALB_SG_ID")
+PUBLIC_SUBNETS=$(terraform output -json public_subnet_ids | jq -r 'join(",")')
+APP_HOST="predml.example.com"   # your app_hostname variable
+
+# Use sed or envsubst to replace placeholders in 03-ingress.yaml, then:
+kubectl apply -f k8s/03-ingress.yaml
+
+# ── 8. Wait for the ALB to be provisioned ────────────────────────────────────
+kubectl get ingress predml -n predml --watch
+# Wait until ADDRESS is populated (1-3 minutes)
+
+ALB_DNS=$(kubectl get ingress predml -n predml \
+  -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+echo "ALB DNS: $ALB_DNS"
+
+# ── 9. Create the Route 53 alias record (second Terraform apply) ──────────────
+# Look up the ALB hosted zone ID:
+ALB_ZONE=$(aws elbv2 describe-load-balancers \
+  --query "LoadBalancers[?DNSName=='${ALB_DNS}'].CanonicalHostedZoneId" \
+  --output text)
+
+# Add to terraform.tfvars:
+# alb_dns_name = "<ALB_DNS>"
+# alb_zone_id  = "<ALB_ZONE>"
+# Then uncomment aws_route53_record.app in modules/route53/main.tf and re-apply:
+terraform apply -var="alb_dns_name=${ALB_DNS}" -var="alb_zone_id=${ALB_ZONE}"
+
+# ── 10. Create a test Ops user in Cognito ─────────────────────────────────────
+POOL_ID=$(terraform output -raw cognito_user_pool_id)
+
+aws cognito-idp admin-create-user \
+  --user-pool-id "$POOL_ID" \
+  --username ops-test@example.com \
+  --temporary-password 'Temp@12345!' \
+  --user-attributes Name=email,Value=ops-test@example.com Name=email_verified,Value=true
+
+aws cognito-idp admin-add-user-to-group \
+  --user-pool-id "$POOL_ID" \
+  --username ops-test@example.com \
+  --group-name Ops
+
+# ── 11. Validate ──────────────────────────────────────────────────────────────
+# a) Health check (no auth required on /health target group probe)
+curl -k "https://${APP_HOST}/health"
+# Expected: {"status":"ok","model_version":"..."}
+
+# b) Open the GUI in a browser — you will be redirected to Cognito sign-in
+# c) Sign in as ops-test@example.com and submit a prediction
+# d) Sign in as an HR user — /predict should return 403 Forbidden
+# e) From a device NOT on your IP — the ALB should return 403/timeout
+
+# ── 12. Check pod logs and ALB target health ──────────────────────────────────
+kubectl logs -l app=predml-api -n predml --tail=50
+kubectl describe ingress predml -n predml
+
+# ── CLEANUP (run when done to stop credit consumption) ────────────────────────
+kubectl delete -f k8s/
+terraform destroy   # destroys EKS, NAT, ALB, Cognito, ACM, Route53 record
