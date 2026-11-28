@@ -34,6 +34,18 @@ variable "cluster_name" {
   default     = "predml-learning-eks"
 }
 
+variable "enable_eks_resources" {
+  description = "Whether to manage the EKS cluster, node group, and IRSA resources."
+  type        = bool
+  default     = true
+}
+
+variable "enable_nat_gateway" {
+  description = "Whether to manage the NAT Gateway and its Elastic IP."
+  type        = bool
+  default     = true
+}
+
 variable "kubernetes_version" {
   description = "Kubernetes version supported by EKS in the selected region."
   type        = string

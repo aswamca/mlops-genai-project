@@ -1,11 +1,11 @@
 output "cluster_name" {
   description = "Learning EKS cluster name."
-  value       = module.eks.cluster_name
+  value       = try(module.eks[0].cluster_name, null)
 }
 
 output "cluster_endpoint" {
   description = "Kubernetes API endpoint."
-  value       = module.eks.cluster_endpoint
+  value       = try(module.eks[0].cluster_endpoint, null)
 }
 
 output "vpc_id" {
@@ -40,12 +40,12 @@ output "ui_image_repository_uri" {
 
 output "api_pod_role_arn" {
   description = "IRSA role ARN used by the API pod for S3 and approved SageMaker Model Registry packages."
-  value       = module.iam_irsa.api_role_arn
+  value       = try(module.iam_irsa[0].api_role_arn, null)
 }
 
 output "load_balancer_controller_role_arn" {
   description = "IRSA role ARN for AWS Load Balancer Controller."
-  value       = module.iam_irsa.load_balancer_controller_role_arn
+  value       = try(module.iam_irsa[0].load_balancer_controller_role_arn, null)
 }
 
 output "certificate_arn" {

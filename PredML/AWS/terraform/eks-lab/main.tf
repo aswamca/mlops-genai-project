@@ -10,6 +10,16 @@ locals {
   api_repo_uri  = data.terraform_remote_state.predml.outputs.ecr_api_uri
 }
 
+moved {
+  from = module.eks
+  to   = module.eks[0]
+}
+
+moved {
+  from = module.iam_irsa
+  to   = module.iam_irsa[0]
+}
+
 module "networking" {
   source = "../modules/learning-eks/networking"
 
@@ -19,6 +29,7 @@ module "networking" {
   availability_zones   = slice(data.aws_availability_zones.available.names, 0, 2)
   public_subnet_cidrs  = local.public_cidrs
   private_subnet_cidrs = local.private_cidrs
+  enable_nat_gateway   = var.enable_nat_gateway
 }
 
 module "iam_base" {
@@ -28,6 +39,7 @@ module "iam_base" {
 }
 
 module "eks" {
+  count  = var.enable_eks_resources ? 1 : 0
   source = "../modules/learning-eks/eks"
 
   project_name       = var.project_name
@@ -46,11 +58,12 @@ module "eks" {
 }
 
 module "iam_irsa" {
+  count  = var.enable_eks_resources ? 1 : 0
   source = "../modules/learning-eks/iam-irsa"
 
   project_name             = var.project_name
-  oidc_issuer_url          = module.eks.oidc_issuer_url
-  oidc_provider_arn        = module.eks.oidc_provider_arn
+  oidc_issuer_url          = var.enable_eks_resources ? module.eks[0].oidc_issuer_url : ""
+  oidc_provider_arn        = var.enable_eks_resources ? module.eks[0].oidc_provider_arn : ""
   aws_region               = var.aws_region
   account_id               = data.aws_caller_identity.current.account_id
   model_package_group_name = var.model_package_group_name

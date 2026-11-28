@@ -347,11 +347,19 @@ deploy additionally requires Docker. Deploy/destroy download a pinned Helm
 release and verify its SHA-256 before use. Supply the public IPv4 `/32`,
 application hostname, hosted-zone ID, and globally unique Cognito domain
 prefix. Select `plan` to create a deployment plan without applying it, or
-`destroy-plan` to create a destroy plan without removing resources. `deploy`
-applies the deployment plan and continues with the application deployment;
-`destroy` removes the stack's Terraform-managed resources. The Terraform root
-reads the existing SageMaker/S3/API-ECR outputs from the original state key and
-stores the new EKS stack at a separate state key.
+`destroy-plan` to create a full destroy plan without removing resources.
+Select `destroy-eks-nat-plan` to plan removal of only the EKS cluster and NAT
+Gateway/EIP; it does not apply the plan. `destroy-eks-nat` creates and applies
+that same selective plan after verifying it contains no out-of-scope changes
+and removing the Kubernetes Ingress and controller. `deploy` applies the
+deployment plan and continues with the application deployment; `destroy`
+removes the stack's Terraform-managed resources. Selective destruction leaves
+the VPC, subnets, internet gateway, cluster/node IAM roles, Cognito, ACM, Route
+53, and ECR resources in place. It removes the EKS cluster's OIDC provider and
+IRSA roles, as well as the NAT Gateway/EIP, and removes the private route to
+the NAT. The Terraform root reads the existing SageMaker/S3/API-ECR outputs
+from the original state key and stores the new EKS stack at a separate state
+key.
 
 ### Jenkins pipeline setup
 

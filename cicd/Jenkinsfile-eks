@@ -4,8 +4,8 @@ pipeline {
     parameters {
         choice(
             name: 'ACTION',
-            choices: ['deploy', 'destroy', 'plan', 'destroy-plan'],
-            description: 'Deploy, destroy, create a deployment plan, or create a destroy plan without applying it'
+            choices: ['deploy', 'destroy', 'plan', 'destroy-plan', 'destroy-eks-nat-plan', 'destroy-eks-nat'],
+            description: 'Deploy, fully destroy, create plans, or selectively remove the EKS cluster and NAT Gateway'
         )
         string(
             name: 'PUBLIC_ACCESS_CIDR',
@@ -65,6 +65,7 @@ pipeline {
                     if errorlevel 1 exit /b 1
                     if /i "%ACTION%"=="plan" goto :tools_ready
                     if /i "%ACTION%"=="destroy-plan" goto :tools_ready
+                    if /i "%ACTION%"=="destroy-eks-nat-plan" goto :tools_ready
                     where kubectl
                     if errorlevel 1 exit /b 1
                     if /i not "%ACTION%"=="deploy" goto :tools_ready
@@ -105,7 +106,7 @@ pipeline {
 
         stage('Install pinned Helm') {
             when {
-                expression { params.ACTION == 'deploy' || params.ACTION == 'destroy' }
+                expression { params.ACTION == 'deploy' || params.ACTION == 'destroy' || params.ACTION == 'destroy-eks-nat' }
             }
             steps {
                 bat '''
@@ -142,6 +143,10 @@ pipeline {
                             terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
                         ) else if /i "%ACTION%"=="destroy-plan" (
                             terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                        ) else if /i "%ACTION%"=="destroy-eks-nat-plan" (
+                            terraform plan -input=false -out=tfplan -var="enable_eks_resources=false" -var="enable_nat_gateway=false" -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                        ) else if /i "%ACTION%"=="destroy-eks-nat" (
+                            terraform plan -input=false -out=tfplan -var="enable_eks_resources=false" -var="enable_nat_gateway=false" -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
                         ) else (
                             terraform plan -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
                         )
@@ -150,9 +155,24 @@ pipeline {
             }
         }
 
+        stage('Validate selective destroy scope') {
+            when {
+                expression { params.ACTION == 'destroy-eks-nat' }
+            }
+            steps {
+                dir("${env.TF_ROOT}") {
+                    bat '''
+                        @echo off
+                        powershell.exe -NoProfile -ExecutionPolicy Bypass -File ..\\..\\scripts\\validate-selective-destroy-plan.ps1 -PlanPath tfplan
+                        if errorlevel 1 exit /b 1
+                    '''
+                }
+            }
+        }
+
         stage('Delete app ingress before teardown') {
             when {
-                expression { params.ACTION == 'destroy' }
+                expression { params.ACTION == 'destroy' || params.ACTION == 'destroy-eks-nat' }
             }
             steps {
                 bat '''
@@ -176,7 +196,7 @@ pipeline {
 
         stage('Destroy Terraform stack') {
             when {
-                expression { params.ACTION == 'destroy' }
+                expression { params.ACTION == 'destroy' || params.ACTION == 'destroy-eks-nat' }
             }
             steps {
                 dir("${env.TF_ROOT}") {

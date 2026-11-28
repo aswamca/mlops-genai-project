@@ -104,7 +104,20 @@ The Jenkins installer passes the AWS Region and VPC ID explicitly to the AWS
 Load Balancer Controller. This avoids relying on EC2 instance metadata from
 the controller pod, which may be unavailable in the cluster network.
 
-## Destroy and costs
+## Selective cleanup, destroy, and costs
+
+To pause the EKS control plane, worker, and NAT Gateway while keeping the rest
+of the Terraform stack, select `destroy-eks-nat-plan` first. Review the saved
+plan. When ready to remove them, run `destroy-eks-nat`; Jenkins verifies the
+plan contains only EKS cluster/node-group/OIDC-provider and IRSA deletions,
+and NAT Gateway/EIP deletions. It then removes the Ingress/controller and
+applies the plan. The VPC, subnets, internet gateway, cluster/node IAM roles,
+Cognito, ACM, Route 53, and ECR resources remain. Private subnets lose outbound
+internet access; the private route may remain in a blackhole state pointing to
+the deleted NAT Gateway until a later `deploy` recreates the gateway and
+updates the route. Remaining resources may still incur charges. The Route 53
+app alias may still point to the removed load balancer until the next
+deployment updates it.
 
 Select `destroy` and re-enter the same public CIDR, hostname, hosted-zone ID,
 and Cognito domain prefix. Jenkins deletes the Ingress first and waits for its

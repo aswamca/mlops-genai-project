@@ -21,3 +21,9 @@ variable "public_subnet_cidrs" {
 variable "private_subnet_cidrs" {
   type = list(string)
 }
+
+variable "enable_nat_gateway" {
+  description = "Whether to create a NAT Gateway and a default route for private subnets."
+  type        = bool
+  default     = true
+}
