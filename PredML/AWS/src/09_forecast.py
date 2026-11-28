@@ -4,6 +4,7 @@ import argparse
 import json
 from datetime import date, datetime
 from pathlib import Path
+from typing import Protocol
 
 import mlflow
 import numpy as np
@@ -35,7 +36,11 @@ GROWTH_FACTOR = 1.05
 SALES_PLAN_COLUMNS = {"date", "product_id", "region", "sales"}
 
 
-def load_production_model() -> tuple[str, mlflow.pyfunc.PyFuncModel, list[str]]:
+class ModelPredictor(Protocol):
+    def predict(self, data: pd.DataFrame) -> np.ndarray: ...
+
+
+def load_production_model() -> tuple[str, ModelPredictor, list[str]]:
     """Load the champion model and its recorded feature contract."""
     model_version = load_champion_model()
     feature_columns_raw = model_version.tags.get("feature_columns")
@@ -241,6 +246,7 @@ def forecast(
     products: list[str] | None = None,
     regions: list[str] | None = None,
     sales_plan_path: str | Path | None = None,
+    production_model: tuple[str, ModelPredictor, list[str]] | None = None,
 ) -> pd.DataFrame:
     """Forecast daily costs, then aggregate to the requested reporting frequency."""
     if frequency not in FREQ_MAP:
@@ -260,8 +266,10 @@ def forecast(
         raise ValueError(f"Unknown regions: {unknown_regions}")
 
     banner(f"STAGE 9 - FORECAST ({frequency.upper()}) {start_date.date()} -> {end_date.date()}")
-    version, model, feature_columns = load_production_model()
-    print(f"Using champion model version: {version}")
+    version, model, feature_columns = (
+        production_model if production_model is not None else load_production_model()
+    )
+    print(f"Using production model version: {version}")
 
     offline_df = pd.read_parquet(OFFLINE_FILE)
     required_history_columns = {

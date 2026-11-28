@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory = $true)][string]$UiImageUri,
     [Parameter(Mandatory = $true)][string]$AwsRegion,
     [Parameter(Mandatory = $true)][string]$S3Bucket,
-    [Parameter(Mandatory = $true)][string]$MlflowTrackingArn,
+    [Parameter(Mandatory = $true)][string]$ModelPackageGroupName,
     [Parameter(Mandatory = $true)][string]$CertificateArn,
     [Parameter(Mandatory = $true)][string]$PublicAccessCidr,
     [Parameter(Mandatory = $true)][string]$AppHostname,
@@ -27,7 +27,7 @@ $replacements = @{
     "__UI_IMAGE_URI__" = $UiImageUri
     "__AWS_REGION__" = $AwsRegion
     "__S3_BUCKET__" = $S3Bucket
-    "__MLFLOW_TRACKING_SERVER_ARN__" = $MlflowTrackingArn
+    "__MODEL_PACKAGE_GROUP_NAME__" = $ModelPackageGroupName
     "__CERTIFICATE_ARN__" = $CertificateArn
     "__PUBLIC_ACCESS_CIDR__" = $PublicAccessCidr
     "__APP_HOSTNAME__" = $AppHostname

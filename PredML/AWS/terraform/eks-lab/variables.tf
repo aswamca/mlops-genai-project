@@ -22,6 +22,12 @@ variable "existing_state_key" {
   default     = "predml/terraform.tfstate"
 }
 
+variable "model_package_group_name" {
+  description = "SageMaker Model Registry group containing approved API models."
+  type        = string
+  default     = "predml-cost-forecaster"
+}
+
 variable "cluster_name" {
   description = "Name of the learning EKS cluster."
   type        = string
@@ -72,9 +78,9 @@ variable "alb_zone_id" {
 }
 
 variable "instance_types" {
-  description = "EC2 instance types for the one-node learning managed node group."
+  description = "EC2 instance types for the one-node learning managed node group. t3.small lowers cost but has limited memory for the API pod."
   type        = list(string)
-  default     = ["t3.medium"]
+  default     = ["t3.small"]
 }
 
 variable "node_desired_size" {

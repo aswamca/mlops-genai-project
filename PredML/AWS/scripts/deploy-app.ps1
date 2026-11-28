@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory = $true)][string]$UiImageUri,
     [Parameter(Mandatory = $true)][string]$AwsRegion,
     [Parameter(Mandatory = $true)][string]$S3Bucket,
-    [Parameter(Mandatory = $true)][string]$MlflowTrackingArn,
+    [Parameter(Mandatory = $true)][string]$ModelPackageGroupName,
     [Parameter(Mandatory = $true)][string]$CertificateArn,
     [Parameter(Mandatory = $true)][string]$PublicAccessCidr,
     [Parameter(Mandatory = $true)][string]$AppHostname,
@@ -24,7 +24,7 @@ $ErrorActionPreference = "Stop"
     -UiImageUri $UiImageUri `
     -AwsRegion $AwsRegion `
     -S3Bucket $S3Bucket `
-    -MlflowTrackingArn $MlflowTrackingArn `
+    -ModelPackageGroupName $ModelPackageGroupName `
     -CertificateArn $CertificateArn `
     -PublicAccessCidr $PublicAccessCidr `
     -AppHostname $AppHostname `

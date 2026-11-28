@@ -10,7 +10,15 @@ variable "oidc_provider_arn" {
   type = string
 }
 
-variable "mlflow_server_arn" {
+variable "aws_region" {
+  type = string
+}
+
+variable "account_id" {
+  type = string
+}
+
+variable "model_package_group_name" {
   type = string
 }
 

@@ -5,7 +5,6 @@ data "aws_availability_zones" "available" {
 locals {
   private_cidrs = ["10.20.10.0/24", "10.20.11.0/24"]
   public_cidrs  = ["10.20.0.0/24", "10.20.1.0/24"]
-  mlflow_arn    = data.terraform_remote_state.predml.outputs.mlflow_tracking_server_arn
   bucket_name   = data.terraform_remote_state.predml.outputs.s3_bucket_name
   bucket_arn    = data.terraform_remote_state.predml.outputs.s3_bucket_arn
   api_repo_uri  = data.terraform_remote_state.predml.outputs.ecr_api_uri
@@ -49,11 +48,13 @@ module "eks" {
 module "iam_irsa" {
   source = "../modules/learning-eks/iam-irsa"
 
-  project_name      = var.project_name
-  oidc_issuer_url   = module.eks.oidc_issuer_url
-  oidc_provider_arn = module.eks.oidc_provider_arn
-  mlflow_server_arn = local.mlflow_arn
-  data_bucket_arn   = local.bucket_arn
+  project_name             = var.project_name
+  oidc_issuer_url          = module.eks.oidc_issuer_url
+  oidc_provider_arn        = module.eks.oidc_provider_arn
+  aws_region               = var.aws_region
+  account_id               = data.aws_caller_identity.current.account_id
+  model_package_group_name = var.model_package_group_name
+  data_bucket_arn          = local.bucket_arn
 }
 
 module "acm" {

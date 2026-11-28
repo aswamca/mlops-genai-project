@@ -13,13 +13,15 @@ Current Architecture
   SageMaker Feature Store, and EventBridge schedules.
 - Jenkins builds and pushes the batch and realtime API ECR images.
 - SageMaker Pipelines run the AWS stages from the batch image.
-- MLflow is the authoritative model registry and champion selector.
+- MLflow is the experiment tracker and champion selector for training.
 - Stage 11 copies the MLflow champion into SageMaker Model Registry with
-  PendingManualApproval. Approval-to-endpoint automation is not implemented.
+  PendingManualApproval.
 - Batch inference loads the MLflow champion. It does not load a model package
   from SageMaker Model Registry.
-- The realtime API is a FastAPI application intended to run on EKS. The EKS
-  GUI/API deployment is automated by `cicd/Jenkinsfile-eks` with its separate
+- The EKS realtime API loads the latest approved SageMaker Model Registry
+  package artifact from S3 and runs inference in its pod; it does not connect
+  to the MLflow tracking server or a SageMaker endpoint. The EKS GUI/API
+  deployment is automated by `cicd/Jenkinsfile-eks` with its separate
   Terraform root under `PredML/AWS/terraform/eks-lab`; the original Terraform
   root continues to own the shared SageMaker, S3, IAM, and API ECR resources.
 
@@ -90,11 +92,13 @@ The training pipeline runs stages 01 through 05 and then stage 11:
 
 - Stage 05 keeps the existing MLflow registration and champion decision.
 - Stage 11 mirrors the current MLflow champion into SageMaker Model Registry
-  as PendingManualApproval.
+  as PendingManualApproval. Approve a package before deploying/restarting the
+  EKS API; the API loads only Approved packages.
 - A SageMaker package version and its MLflow model version are different
   version numbers. The package metadata records the MLflow version.
-- No endpoint is created when a package is approved. Approval-triggered
-  deployment is future work.
+- Stage 11 does not create a SageMaker endpoint. The EKS API can load the
+  approved package artifact directly; managed endpoint deployment remains a
+  separate future option.
 
 Stage 06 batch inference resolves the MLflow cost-forecaster@champion alias,
 loads that model from the SageMaker MLflow Tracking Server, and writes
@@ -192,8 +196,9 @@ The API listens on port 8000 and exposes:
    LoadBalancer Service or public ALB.
 
    The current API/UI deployment does not yet implement this Ops-versus-HR
-   authorization or the planned SageMaker-approved endpoint flow. Treat those
-   as required implementation and verification steps before production use.
+   authorization. Treat that as a required implementation and verification
+   step before production use. The EKS API does load the approved
+   SageMaker Model Registry artifact directly.
 
    The internal ALB must be able to reach Cognito's token and user-info
    endpoints. AWS documents NAT as one way to provide this outbound access;
@@ -226,10 +231,12 @@ The API listens on port 8000 and exposes:
        AWS_REGION=<region>
        S3_BUCKET=<Terraform-created-bucket>
        S3_PREFIX=<optional-prefix>
-       MLFLOW_TRACKING_URI=<Terraform-output-mlflow_tracking_server_arn>
+       SAGEMAKER_MODEL_PACKAGE_GROUP=predml-cost-forecaster
 
-   Use a pod identity/IRSA role with only the required S3 and SageMaker
-   MLflow permissions. Do not put long-lived AWS access keys in the pod.
+   The EKS API needs read access to approved SageMaker Model Registry package
+   metadata and its S3 model artifact, as well as the required feature data.
+   It does not need MLflow tracking-server access. Do not put long-lived AWS
+   access keys in the pod.
    Configure liveness and readiness probes to call GET /health; the response
    reports the loaded model version.
 
@@ -267,9 +274,10 @@ The API listens on port 8000 and exposes:
 
    Test the HTTPS health route and confirm the expected model version. Test
    prediction and forecast requests from the GUI; inspect EKS pod and ALB
-   target health logs if requests fail. The API loads the MLflow champion at
-   startup, so roll out/restart the API Deployment after champion promotion,
-   then verify every ready pod reports the expected version.
+   target health logs if requests fail. The API loads the latest Approved
+   SageMaker Model Registry package at startup, so approve the intended
+   package and roll out/restart the API Deployment after registration, then
+   verify every ready pod reports the expected version.
 
 The detailed GUI/API contract and console walkthrough are also in the root
 README under "Manual realtime inference deployment with a GUI on EKS".

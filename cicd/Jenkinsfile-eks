@@ -267,7 +267,7 @@ pipeline {
                     def apiRepository = bat(script: 'terraform -chdir=%TF_ROOT% output -raw api_image_repository_uri', returnStdout: true).trim().split('\r?\n')[-1]
                     def uiRepository = bat(script: 'terraform -chdir=%TF_ROOT% output -raw ui_image_repository_uri', returnStdout: true).trim().split('\r?\n')[-1]
                     def bucket = bat(script: 'terraform -chdir=%TF_ROOT% output -raw s3_bucket_name', returnStdout: true).trim().split('\r?\n')[-1]
-                    def mlflowArn = bat(script: 'terraform -chdir=%TF_ROOT% output -raw mlflow_tracking_server_arn', returnStdout: true).trim().split('\r?\n')[-1]
+                    def modelPackageGroup = bat(script: 'terraform -chdir=%TF_ROOT% output -raw model_package_group_name', returnStdout: true).trim().split('\r?\n')[-1]
                     def certArn = bat(script: 'terraform -chdir=%TF_ROOT% output -raw certificate_arn', returnStdout: true).trim().split('\r?\n')[-1]
                     def cognitoUserPoolArn = bat(script: 'terraform -chdir=%TF_ROOT% output -raw cognito_user_pool_arn', returnStdout: true).trim().split('\r?\n')[-1]
                     def cognitoClientId = bat(script: 'terraform -chdir=%TF_ROOT% output -raw cognito_app_client_id', returnStdout: true).trim().split('\r?\n')[-1]
@@ -278,7 +278,7 @@ pipeline {
                         "API_IMAGE_URI=${apiRepository}:${env.API_BUILD_TAG}",
                         "UI_IMAGE_URI=${uiRepository}:${env.UI_BUILD_TAG}",
                         "S3_BUCKET_NAME=${bucket}",
-                        "MLFLOW_TRACKING_SERVER_ARN=${mlflowArn}",
+                        "MODEL_PACKAGE_GROUP_NAME=${modelPackageGroup}",
                         "ACM_CERTIFICATE_ARN=${certArn}",
                         "PUBLIC_CIDR=${params.PUBLIC_ACCESS_CIDR}",
                         "APP_HOST=${params.APP_HOSTNAME}",
@@ -297,7 +297,7 @@ pipeline {
                                 -UiImageUri "%UI_IMAGE_URI%" ^
                                 -AwsRegion "%AWS_REGION%" ^
                                 -S3Bucket "%S3_BUCKET_NAME%" ^
-                                -MlflowTrackingArn "%MLFLOW_TRACKING_SERVER_ARN%" ^
+                                -ModelPackageGroupName "%MODEL_PACKAGE_GROUP_NAME%" ^
                                 -CertificateArn "%ACM_CERTIFICATE_ARN%" ^
                                 -PublicAccessCidr "%PUBLIC_CIDR%" ^
                                 -AppHostname "%APP_HOST%" ^

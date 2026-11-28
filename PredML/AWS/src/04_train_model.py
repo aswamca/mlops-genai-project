@@ -11,13 +11,13 @@ from config import (
     FEATURE_COLUMNS,
     MLFLOW_EXPERIMENT,
     MLFLOW_REGISTERED_MODEL_NAME,
-    MLFLOW_URI,
     OFFLINE_FILE,
     TARGET_COLUMN,
     TEST_DAYS,
     XGBOOST_PARAMS,
     banner,
     ensure_dirs,
+    require_mlflow_uri,
 )
 
 
@@ -65,9 +65,10 @@ def train() -> dict:
     x_test = test_df[FEATURE_COLUMNS]
     y_test = test_df[TARGET_COLUMN]
 
-    mlflow.set_tracking_uri(MLFLOW_URI)
+    tracking_uri = require_mlflow_uri()
+    mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment(MLFLOW_EXPERIMENT)
-    client = MlflowClient(tracking_uri=MLFLOW_URI)
+    client = MlflowClient(tracking_uri=tracking_uri)
 
     model_params = {
         **XGBOOST_PARAMS,
@@ -128,7 +129,7 @@ def train() -> dict:
             f"{model_version.version} (challenger)"
         )
         print(f"MLflow run ID: {run.info.run_id}")
-        print(f"MLflow tracking URI: {MLFLOW_URI}")
+        print(f"MLflow tracking URI: {tracking_uri}")
 
     return metrics
 

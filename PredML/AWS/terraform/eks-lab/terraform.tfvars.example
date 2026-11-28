@@ -4,8 +4,9 @@ app_hostname      = "predml.example.com"
 route53_zone_id   = "Z0123456789EXAMPLE"
 cognito_domain_prefix = "predml-learning-unique-prefix"
 
-# Optional. The Jenkins pipeline uses the default one-node t3.medium group.
-# instance_types    = ["t3.medium"]
+# Optional. The Jenkins pipeline uses the default one-node t3.small group.
+# Use t3.medium if the node runs short of memory.
+# instance_types    = ["t3.small"]
 # node_min_size     = 1
 # node_desired_size = 1
 # node_max_size     = 1

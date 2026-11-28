@@ -582,12 +582,12 @@ stage for the same MLflow version detects the existing package and skips it.
 If a challenger is rejected, the SageMaker step sees the unchanged current
 champion; it registers that champion only if it has not yet been mirrored.
 
-The future deployment extension should start only after an authorized person
-changes the SageMaker package status to `Approved`. A separate deployment
-pipeline, triggered by a SageMaker Model Package State Change event, can then
-create a SageMaker Model, endpoint configuration and endpoint. Endpoint
-creation, update, traffic shifting and rollback are intentionally not part of
-the current stage.
+An authorized person must change the SageMaker package status to `Approved`
+before the EKS API can load it. The API reads the approved package metadata
+and model artifact from SageMaker Model Registry and S3, then runs inference
+inside its EKS pod; this does not create or invoke a SageMaker endpoint.
+Endpoint creation, update, traffic shifting and rollback remain separate
+deployment options.
 
 The trigger Jenkins job records the promotion marker before starting
 training, waits for the SageMaker execution to finish, and compares the
@@ -605,9 +605,9 @@ an alias change made manually in the MLflow UI does not write this marker.
 The current trigger job is a training-and-gate job, not a post-promotion
 listener; starting it will start another training execution. Therefore, for a
 manually promoted model, start the batch inference SageMaker pipeline
-manually from the AWS Console. If the EKS API loads the champion only during
-startup, perform a rolling restart after the promotion so realtime pods load
-the new model version.
+manually from the AWS Console. After registering and approving a new SageMaker
+package, perform a rolling restart of the EKS API so its pods load the newly
+approved package.
 
 ### Why MLflow is required for batch inference
 
@@ -636,12 +636,11 @@ with SageMaker Model Registry. This SageMaker package does not replace the
 MLflow artifact or change which registry batch inference loads from.
 
 S3 stores the datasets, feature files, model artifacts, and prediction
-outputs. MLflow stores the registry state that identifies which model version
-is the current champion. Therefore the SageMaker MLflow Tracking Server must
-be running and reachable for both training/registration and batch inference.
-The inference container receives the same `MLFLOW_TRACKING_URI` as the
-training container. Use the Terraform-created tracking-server ARN; do not
-replace it with a local MLflow URL.
+outputs. MLflow stores the experiment and champion state used by training,
+registration, and batch inference. Therefore the SageMaker MLflow Tracking
+Server must be running and reachable for those pipeline operations. The EKS
+realtime API is separate: it needs SageMaker Model Registry read access and
+the package artifact in S3, but does not connect to the MLflow tracking server.
 
 ### Create the monitoring baseline
 
@@ -656,10 +655,12 @@ against the offline feature data and writes the baseline files under
 creation on every monitoring execution; refresh it deliberately when the
 production model or its reference data changes.
 
-The realtime API uses the same champion alias. At startup it resolves and
-loads the champion model, validates its feature contract, loads the online
-features from S3, and then serves prediction and forecast requests. This
-keeps batch and realtime inference aligned to the same promoted model version.
+The EKS realtime API loads the newest Approved model package at startup,
+validates its feature contract, loads the online features from S3, and serves
+prediction and forecast requests from the model artifact in its pod. The
+package metadata links it to the MLflow champion version; approving a SageMaker
+package controls what the API serves. Batch inference continues to use the
+MLflow champion.
 
 ### Manual realtime inference deployment with a GUI on EKS
 
@@ -673,21 +674,19 @@ SageMaker package has its own independent version number.
 - Developers can continue using MLflow-based workflows to experiment with
   models and run batch or realtime inference.
 - Ops users will use the AWS-hosted UI and do not need direct MLflow access.
-- The target Ops realtime flow is UI -> FastAPI on EKS -> SageMaker real-time
-  endpoint, where the endpoint serves an approved SageMaker Model Registry
-  package.
+- The current Ops realtime flow is UI -> FastAPI on EKS. The API loads the
+  approved SageMaker Model Registry artifact from S3 and runs inference in its
+  pod without a SageMaker endpoint or MLflow tracking-server connection.
 - The target Ops batch flow is UI -> SageMaker batch pipeline, using an
   approved SageMaker model package/version rather than resolving the MLflow
   champion.
 
-This is the target architecture, not the current runtime behavior. The
-current FastAPI and batch inference implementations load the MLflow champion.
-Approval-triggered endpoint deployment, Ops UI integration, and batch
-inference using a SageMaker package have not been implemented yet. EKS/UI
-infrastructure will be added to Terraform in a later phase; the current
-Terraform pipeline does not provision the EKS cluster, GUI, ALB, or Route 53
-records. The following steps are a manual deployment guide while that work is
-planned.
+The EKS runtime is implemented by the separate `cicd/Jenkinsfile-eks`
+pipeline. The FastAPI EKS API loads an Approved package artifact directly from
+SageMaker Model Registry/S3; batch inference continues to use the MLflow
+champion. Approval-triggered SageMaker endpoint deployment and batch inference
+using a SageMaker package have not been implemented. The following section
+describes the earlier manual EKS deployment path.
 
 The realtime API exposes these endpoints:
 
@@ -837,8 +836,8 @@ API deployment must be adapted before use in EKS:
 - Replace `predml-local/api:latest` with the immutable ECR image URI.
 - Replace local-development PVCs with S3-backed application behavior or
   production storage appropriate for the deployment.
-- Do not use the local `http://mlflow:5000` configuration. Supply the
-  SageMaker MLflow Tracking Server ARN through `MLFLOW_TRACKING_URI`.
+- Do not use the local `http://mlflow:5000` configuration. Configure the
+  SageMaker model package group and ensure an Approved package is available.
 - Store credentials and sensitive configuration in Kubernetes Secrets or an
   AWS Secrets Manager integration, not in a committed ConfigMap.
 
@@ -850,14 +849,14 @@ Configure the API Deployment with at least:
 AWS_REGION=<region>
 S3_BUCKET=<terraform-created-bucket>
 S3_PREFIX=<optional-prefix>
-MLFLOW_TRACKING_URI=<terraform-output-mlflow_tracking_server_arn>
+SAGEMAKER_MODEL_PACKAGE_GROUP=predml-cost-forecaster
 ```
 
-The current API loads the MLflow champion, so its pod role currently needs
-the corresponding SageMaker MLflow and S3 permissions. In the planned Ops
-design, it will invoke the approved SageMaker endpoint instead; grant
-`sagemaker:InvokeEndpoint` only on the intended endpoint and keep required S3
-access least-privilege. The pod should not use long-lived AWS access keys.
+The API reads approved package metadata from SageMaker Model Registry and
+downloads its model artifact from S3. Grant only the required
+`sagemaker:ListModelPackages`, `sagemaker:DescribeModelPackage`, and scoped S3
+read permissions. It does not need SageMaker MLflow or endpoint invocation
+permissions. The pod should not use long-lived AWS access keys.
 
 The API readiness and liveness probes should call:
 
@@ -1019,14 +1018,14 @@ This project’s current implementation and target Ops architecture are:
 ```text
 Current:
 SageMaker training -> MLflow experiments/champion -> SageMaker Model Registry
-Current batch inference and FastAPI -> MLflow champion
+Batch inference -> MLflow champion
+EKS FastAPI -> approved SageMaker Model Registry artifact in S3
 
 Target Ops:
-SageMaker Model Registry -> manual approval -> deployment automation
-                          -> SageMaker real-time endpoint
-Ops UI -> FastAPI on EKS -> SageMaker endpoint
+SageMaker Model Registry -> manual approval -> EKS API rollout
+Ops UI -> FastAPI on EKS -> approved model loaded in the API pod
 Ops UI -> batch pipeline using approved SageMaker model package
-Future Terraform -> EKS/UI/ALB and supporting infrastructure
+Optional future: SageMaker real-time endpoint serving
 ```
 
 MLflow remains available for experiment tracking and developer workflows.
@@ -1063,12 +1062,15 @@ The monitoring and rollback pipelines are separate from this promotion flow.
 Monitoring can be run against the generated data and rollback is an explicit
 operation; neither is automatically started by the trigger job.
 
-The SageMaker pipeline definitions must pass the Terraform output
-`mlflow_tracking_server_arn` to every AWS container as `MLFLOW_TRACKING_URI`.
+SageMaker training and batch inference pipeline definitions must pass the
+Terraform output `mlflow_tracking_server_arn` to their AWS containers as
+`MLFLOW_TRACKING_URI`.
 The AWS `sagemaker-mlflow` plugin uses the tracking-server ARN for SigV4
 authentication; the HTTPS tracking URL alone is not sufficient. The AWS stage
 code rejects a missing URI, so runs cannot silently use a local MLflow store
-inside a container.
+inside a container. The EKS realtime API is not one of these MLflow-backed
+containers: it reads the approved SageMaker package metadata and model artifact
+from SageMaker Model Registry/S3.
 
 The Terraform Jenkins pipeline registers or updates the SageMaker pipeline
 definitions after a successful `apply`: training, batch inference, monitoring,
@@ -1314,9 +1316,9 @@ Open **VPC** → **Route tables** and verify:
    container/service port `8000`, and readiness/liveness checks at
    `GET /health`.
 5. Configure the API's current runtime settings (`AWS_REGION`, `S3_BUCKET`,
-   and `MLFLOW_TRACKING_URI`) and least-privilege pod IAM. The current API
-   loads the MLflow champion; SageMaker-approved endpoint serving is not
-   implemented yet.
+   and `SAGEMAKER_MODEL_PACKAGE_GROUP`) and least-privilege pod IAM. The EKS
+   API loads the newest Approved model package artifact into the pod; it does
+   not require the MLflow tracking server or a SageMaker endpoint.
 
 #### Phase 5 — Install the AWS Load Balancer Controller
 
@@ -1987,4 +1989,3 @@ Step 8
 FastAPI calls SageMaker MLflow (current) or SageMaker Endpoint (future Ops) via IRSA credentials
 Step 9
 Response: { predicted_cost, model_version, features } → GUI → Browser
-

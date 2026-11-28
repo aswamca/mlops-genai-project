@@ -19,12 +19,12 @@ from sagemaker import image_uris
 from config import (
     AWS_REGION,
     MLFLOW_REGISTERED_MODEL_NAME,
-    MLFLOW_URI,
     S3_BUCKET,
     S3_PREFIX,
     SAGEMAKER_MODEL_PACKAGE_GROUP,
     SAGEMAKER_XGBOOST_VERSION,
     banner,
+    require_mlflow_uri,
 )
 from mlflow_registry import load_champion_model
 
@@ -112,7 +112,7 @@ def _upload_model_archive(mlflow_version: str) -> str:
 
 def register_champion() -> str:
     banner("STAGE 11 - SAGEMAKER MODEL REGISTRY")
-    mlflow.set_tracking_uri(MLFLOW_URI)
+    mlflow.set_tracking_uri(require_mlflow_uri())
 
     champion = load_champion_model()
     mlflow_version = str(champion.version)

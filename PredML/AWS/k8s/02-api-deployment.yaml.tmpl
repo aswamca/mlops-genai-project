@@ -29,12 +29,8 @@ spec:
               value: "__AWS_REGION__"
             - name: S3_BUCKET
               value: "__S3_BUCKET__"
-            - name: MLFLOW_TRACKING_URI
-              value: "__MLFLOW_TRACKING_SERVER_ARN__"
-            - name: MLFLOW_REGISTERED_MODEL_NAME
-              value: "cost-forecaster"
             - name: SAGEMAKER_MODEL_PACKAGE_GROUP
-              value: "predml-cost-forecaster"
+              value: "__MODEL_PACKAGE_GROUP_NAME__"
           readinessProbe:
             httpGet:
               path: /health

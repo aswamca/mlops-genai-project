@@ -7,7 +7,6 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Literal
 
-import mlflow
 import numpy as np
 import pandas as pd
 import uvicorn
@@ -15,23 +14,21 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from config import (
-    CHAMPION_ALIAS,
     FEATURE_COLUMNS,
-    MLFLOW_REGISTERED_MODEL_NAME,
     ONLINE_FILE,
     PRODUCT_MASTER_FILE,
     REGIONS,
     read_text,
     s3_exists,
 )
-from mlflow_registry import load_champion_model
+from sagemaker_registry import SageMakerXGBoostModel, load_approved_model
 
 
 class RuntimeArtifacts:
     def __init__(
         self,
         version: str,
-        model: mlflow.pyfunc.PyFuncModel,
+        model: SageMakerXGBoostModel,
         feature_columns: list[str],
         online_features: dict[str, dict[str, object]],
         product_master: dict[str, dict[str, object]],
@@ -51,28 +48,9 @@ def _read_json_file(path: str, description: str) -> object:
 
 
 def _load_runtime_artifacts() -> RuntimeArtifacts:
-    """Load the champion model and point-in-time lookup data once at startup."""
-    model_version = load_champion_model()
-    feature_columns_raw = model_version.tags.get("feature_columns")
-    if not feature_columns_raw:
-        raise RuntimeError(
-            f"Champion version {model_version.version} has no feature_columns tag. "
-            "Run 04_train_model.py and 05_register_model.py again."
-        )
-    try:
-        feature_columns = json.loads(feature_columns_raw)
-    except json.JSONDecodeError as error:
-        raise RuntimeError(
-            f"Champion version {model_version.version} has invalid feature_columns JSON."
-        ) from error
-    if (
-        not isinstance(feature_columns, list)
-        or not feature_columns
-        or any(not isinstance(column, str) for column in feature_columns)
-    ):
-        raise RuntimeError(
-            f"Champion version {model_version.version} has an invalid feature_columns tag."
-        )
+    """Load the approved registry model and point-in-time lookup data once at startup."""
+    registered_model = load_approved_model()
+    feature_columns = registered_model.feature_columns
 
     unsupported_features = [
         column for column in feature_columns if column not in FEATURE_COLUMNS
@@ -110,13 +88,9 @@ def _load_runtime_artifacts() -> RuntimeArtifacts:
                 )
             product_master[product_id] = details
 
-    model_uri = (
-        f"models:/{MLFLOW_REGISTERED_MODEL_NAME}@{CHAMPION_ALIAS}"
-    )
-    model = mlflow.pyfunc.load_model(model_uri)
     return RuntimeArtifacts(
-        version=str(model_version.version),
-        model=model,
+        version=registered_model.version,
+        model=registered_model.model,
         feature_columns=feature_columns,
         online_features=online_features,
         product_master=product_master,
@@ -128,8 +102,8 @@ async def lifespan(app: FastAPI):
     app.state.runtime = _load_runtime_artifacts()
     runtime = app.state.runtime
     print(
-        f"Realtime inference ready: {MLFLOW_REGISTERED_MODEL_NAME} "
-        f"v{runtime.version}; {len(runtime.online_features)} online entries"
+        f"Realtime inference ready: SageMaker Model Registry package "
+        f"{runtime.version}; {len(runtime.online_features)} online entries"
     )
     yield
 
@@ -202,7 +176,7 @@ def health(request: Request) -> dict[str, str]:
 
 
 @app.post("/forecast")
-def forecast(payload: ForecastRequest) -> dict[str, object]:
+def forecast(payload: ForecastRequest, request: Request) -> dict[str, object]:
     forecast_module = importlib.import_module("09_forecast")
     try:
         result = forecast_module.forecast(
@@ -211,6 +185,11 @@ def forecast(payload: ForecastRequest) -> dict[str, object]:
             end=payload.end.isoformat(),
             products=payload.products,
             regions=payload.regions,
+            production_model=(
+                request.app.state.runtime.version,
+                request.app.state.runtime.model,
+                request.app.state.runtime.feature_columns,
+            ),
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

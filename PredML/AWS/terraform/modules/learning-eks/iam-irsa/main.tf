@@ -1,5 +1,6 @@
 locals {
-  oidc_issuer = trimprefix(var.oidc_issuer_url, "https://")
+  oidc_issuer              = trimprefix(var.oidc_issuer_url, "https://")
+  model_package_arn_prefix = "arn:aws:sagemaker:${var.aws_region}:${var.account_id}:model-package/${var.model_package_group_name}/*"
 }
 
 resource "aws_iam_role" "load_balancer_controller" {
@@ -160,7 +161,7 @@ resource "aws_iam_role_policy" "api" {
           "${var.data_bucket_arn}/features/online/*",
           "${var.data_bucket_arn}/features/offline/*",
           "${var.data_bucket_arn}/input/product_master.json",
-          "${var.data_bucket_arn}/mlflow-artifacts/*"
+          "${var.data_bucket_arn}/model-registry/*"
         ]
       },
       {
@@ -169,7 +170,13 @@ resource "aws_iam_role_policy" "api" {
         Resource = var.data_bucket_arn
         Condition = {
           StringLike = {
-            "s3:prefix" = ["features/online/*", "features/offline/*", "input/product_master.json", "mlflow-artifacts/*", "predictions/batch/forecast/*"]
+            "s3:prefix" = [
+              "features/online/*",
+              "features/offline/*",
+              "input/product_master.json",
+              "model-registry/*",
+              "predictions/batch/forecast/*"
+            ]
           }
         }
       },
@@ -179,9 +186,14 @@ resource "aws_iam_role_policy" "api" {
         Resource = "${var.data_bucket_arn}/predictions/batch/forecast/*"
       },
       {
+        Effect = "Allow"
+        Action = ["sagemaker:ListModelPackages"]
+        Resource = "*"
+      },
+      {
         Effect   = "Allow"
-        Action   = ["sagemaker-mlflow:*"]
-        Resource = var.mlflow_server_arn
+        Action   = ["sagemaker:DescribeModelPackage"]
+        Resource = local.model_package_arn_prefix
       }
     ]
   })

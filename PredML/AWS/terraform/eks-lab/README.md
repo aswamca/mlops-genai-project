@@ -14,15 +14,15 @@ cicd/Jenkinsfile-eks
 ```
 
 The stack provisions a new VPC, Internet Gateway, two public and two private
-subnets, one zonal NAT Gateway, route tables, EKS and a one-node `t3.medium`
+subnets, one zonal NAT Gateway, route tables, EKS and a one-node `t3.small`
 managed node group, IAM roles and IRSA, ACM DNS validation, a Cognito user
 pool/domain, a UI ECR repository, and the Route 53 alias. The app/API are
 deployed as `ClusterIP` Services; the Ingress creates an internet-facing ALB
 whose listener accepts only the configured public IPv4 `/32`.
 
 The Terraform root reads outputs from the original `predml/terraform.tfstate`
-for the existing S3 bucket, MLflow tracking server, and API ECR repository. It
-does not manage or destroy those shared resources. Its own state is stored at
+for the existing S3 bucket and API ECR repository. It does not manage or
+destroy those shared resources. Its own state is stored at
 `predml/learning-eks/terraform.tfstate`.
 
 ## Before running Jenkins
@@ -32,7 +32,11 @@ does not manage or destroy those shared resources. Its own state is stored at
    Keep the existing shared SageMaker, S3, and ECR resources. The Terraform
    cluster uses the name `predml-learning-eks`.
 2. Ensure the original Terraform stack has been applied and its state bucket
-   contains outputs for the S3 bucket, API ECR repository, and MLflow server.
+   contains outputs for the S3 bucket and API ECR repository. The model
+   package group `predml-cost-forecaster` must contain at least one
+   **Approved** version in SageMaker Model Registry before the API can become
+   ready. Stage 11 registers packages as `PendingManualApproval`; approve the
+   intended package in the SageMaker Console first.
 3. Use a public Route 53 hosted zone for a domain you control. The hostname
    must be covered by that zone. ACM DNS validation records and the final ALB
    alias are managed by this stack.
@@ -85,9 +89,17 @@ API service.
 
 The Cognito/ALB flow authenticates users but does not implement application
 role authorization. Do not treat it as Ops-versus-HR authorization.
-Prediction also requires a champion model and online feature JSON in the
-existing S3 bucket; the API deployment can fail readiness if those have not
-been produced by the AWS pipeline.
+The API loads the newest approved model package and its S3 artifact directly
+from SageMaker Model Registry; inference runs inside the EKS API pod and does
+not require a running MLflow tracking server or SageMaker endpoint. The
+training and model-registration pipeline still uses MLflow to select and
+publish champions. Prediction also requires online feature JSON in the
+existing S3 bucket; API readiness fails if no approved package or required
+feature data is available.
+
+The default worker is `t3.small` (2 GiB RAM) to reduce EC2 cost. Kubernetes
+system pods and the API share that memory, so the API may be evicted or fail
+to start under memory pressure; use `t3.medium` if that occurs.
 
 ## Destroy and costs
 

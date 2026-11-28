@@ -74,11 +74,17 @@ MLFLOW_URI = os.environ.get(
     "MLFLOW_TRACKING_URI",
     os.environ.get("SAGEMAKER_MLFLOW_TRACKING_URI", ""),
 ).strip()
-if not MLFLOW_URI:
-    raise RuntimeError(
-        "MLFLOW_TRACKING_URI is required. Use the tracking server ARN from "
-        "the Terraform output 'mlflow_tracking_server_arn'."
-    )
+
+
+def require_mlflow_uri() -> str:
+    if not MLFLOW_URI:
+        raise RuntimeError(
+            "MLFLOW_TRACKING_URI is required for MLflow-backed AWS stages. "
+            "Use the SageMaker tracking-server ARN from Terraform."
+        )
+    return MLFLOW_URI
+
+
 MLFLOW_EXPERIMENT = os.environ.get("MLFLOW_EXPERIMENT", "pharmacy_cost_forecasting_aws")
 MLFLOW_REGISTERED_MODEL_NAME = os.environ.get(
     "MLFLOW_REGISTERED_MODEL_NAME", "cost-forecaster"

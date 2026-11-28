@@ -39,7 +39,7 @@ output "ui_image_repository_uri" {
 }
 
 output "api_pod_role_arn" {
-  description = "IRSA role ARN used by the API pod for S3 and SageMaker MLflow access."
+  description = "IRSA role ARN used by the API pod for S3 and approved SageMaker Model Registry packages."
   value       = module.iam_irsa.api_role_arn
 }
 
@@ -53,14 +53,14 @@ output "certificate_arn" {
   value       = aws_acm_certificate_validation.app.certificate_arn
 }
 
-output "mlflow_tracking_server_arn" {
-  description = "Existing SageMaker MLflow tracking server ARN."
-  value       = local.mlflow_arn
-}
-
 output "s3_bucket_name" {
   description = "Existing PredML data and artifact bucket."
   value       = local.bucket_name
+}
+
+output "model_package_group_name" {
+  description = "SageMaker Model Registry group loaded by the API."
+  value       = var.model_package_group_name
 }
 
 output "app_url" {

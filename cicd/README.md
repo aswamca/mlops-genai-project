@@ -379,10 +379,11 @@ Set-Location .\PredML\AWS\terraform
 $env:MLFLOW_TRACKING_URI = (terraform output -raw mlflow_tracking_server_arn)
 ```
 
-The SageMaker training and inference pipeline definitions must pass this same
-URI as `MLFLOW_TRACKING_URI` to the batch and API containers. The AWS stage
-code fails fast if the variable is missing, preventing accidental local
-file-based MLflow tracking.
+The SageMaker training and batch inference pipeline definitions pass this
+same URI as `MLFLOW_TRACKING_URI` to their containers. The EKS realtime API
+does not use the tracking server at runtime: it loads the latest Approved
+package artifact from SageMaker Model Registry and S3. Stage 11 still uses
+MLflow to identify the champion before mirroring it to Model Registry.
 After `apply`, the Terraform job registers or updates the training, batch
 inference, monitoring, and rollback pipelines. The Windows Jenkins node must
 provide Python and `boto3` for this registration step.
@@ -400,9 +401,10 @@ Terraform-created `input/` prefix:
 prefixes. The AWS implementation keeps `mlflow_registry.py` as the authoritative
 experiment and champion/challenger registry. After the unchanged MLflow
 promotion step, stage `11_register_sagemaker_model` mirrors the current
-champion into SageMaker Model Registry with `PendingManualApproval`. This
-stage does not create an endpoint. Endpoint deployment is a later,
-approval-triggered extension.
+champion into SageMaker Model Registry with `PendingManualApproval`. Approve a
+package before deploying/restarting the EKS API. The API loads that approved
+package artifact into its pod; this flow does not create or invoke a SageMaker
+endpoint.
 
 #### Connect Jenkins to GitHub
 

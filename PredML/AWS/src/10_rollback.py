@@ -10,15 +10,16 @@ from mlflow.tracking import MlflowClient
 from config import (
     CHAMPION_ALIAS,
     MLFLOW_REGISTERED_MODEL_NAME,
-    MLFLOW_URI,
     PREVIOUS_ALIAS,
+    require_mlflow_uri,
 )
 from mlflow_registry import get_champion_version, promote_to_champion, tag_version
 
 
 def _client() -> MlflowClient:
-    mlflow.set_tracking_uri(MLFLOW_URI)
-    return MlflowClient(tracking_uri=MLFLOW_URI)
+    tracking_uri = require_mlflow_uri()
+    mlflow.set_tracking_uri(tracking_uri)
+    return MlflowClient(tracking_uri=tracking_uri)
 
 
 def _alias_is_missing(error: MlflowException) -> bool:
