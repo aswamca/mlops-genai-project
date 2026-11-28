@@ -70,8 +70,7 @@ destroy those shared resources. Its own state is stored at
      an ID like `/hostedzone/Z1234567890ABC`, enter only `Z1234567890ABC`.
    - `COGNITO_DOMAIN_PREFIX`: a globally unique, lowercase Cognito domain
      prefix. AWS will reject a prefix already used in this region.
-6. Review the Terraform plan and approve the Jenkins prompt. The pipeline
-   creates the infrastructure, builds/pushes a compatible API image under a
+6. The pipeline creates the infrastructure, builds/pushes a compatible API image under a
    new immutable tag in the existing `predml-api` ECR repository, builds/pushes
    the static GUI image to its new ECR repository, installs the AWS Load
    Balancer Controller, deploys Kubernetes manifests, waits for the ALB, and
@@ -101,14 +100,17 @@ The default worker is `t3.small` (2 GiB RAM) to reduce EC2 cost. Kubernetes
 system pods and the API share that memory, so the API may be evicted or fail
 to start under memory pressure; use `t3.medium` if that occurs.
 
+The Jenkins installer passes the AWS Region and VPC ID explicitly to the AWS
+Load Balancer Controller. This avoids relying on EC2 instance metadata from
+the controller pod, which may be unavailable in the cluster network.
+
 ## Destroy and costs
 
 Select `destroy` and re-enter the same public CIDR, hostname, hosted-zone ID,
-and Cognito domain prefix. After the approval prompt, Jenkins deletes the
-Ingress first and waits for its ALB cleanup, uninstalls the controller, then
-destroys only resources in this EKS Terraform state. The original shared
-SageMaker/S3/ECR stack is not destroyed. Verify the AWS Billing console and
-remaining resources afterward.
+and Cognito domain prefix. Jenkins deletes the Ingress first and waits for its
+ALB cleanup, uninstalls the controller, then destroys only resources in this
+EKS Terraform state. The original shared SageMaker/S3/ECR stack is not
+destroyed. Verify the AWS Billing console and remaining resources afterward.
 
 The EKS control plane, EC2 node, NAT Gateway, ALB, public IPv4/EIP, and other
 resources incur charges while running; a one-node count does not stop these

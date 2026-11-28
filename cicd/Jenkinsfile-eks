@@ -241,19 +241,25 @@ pipeline {
                         script: 'terraform -chdir=%TF_ROOT% output -raw cluster_name',
                         returnStdout: true
                     ).trim().split('\r?\n')[-1]
+                    def vpcId = bat(
+                        script: 'terraform -chdir=%TF_ROOT% output -raw vpc_id',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
                     def lbcRole = bat(
                         script: 'terraform -chdir=%TF_ROOT% output -raw load_balancer_controller_role_arn',
                         returnStdout: true
                     ).trim().split('\r?\n')[-1]
                     withEnv([
                         "EKS_CLUSTER_NAME=${clusterName}",
+                        "EKS_VPC_ID=${vpcId}",
                         "LBC_ROLE_ARN=${lbcRole}",
+                        "EKS_AWS_REGION=${env.AWS_REGION}",
                         "HELM_EXE=${env.WORKSPACE}\\tools\\helm\\helm.exe",
                         "HELM_CHART_VERSION=${env.LBC_HELM_VERSION}"
                     ]) {
                         bat '''
                             @echo off
-                            powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\install-load-balancer-controller.ps1 -HelmExe "%HELM_EXE%" -ClusterName "%EKS_CLUSTER_NAME%" -RoleArn "%LBC_ROLE_ARN%" -ChartVersion "%HELM_CHART_VERSION%"
+                            powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\install-load-balancer-controller.ps1 -HelmExe "%HELM_EXE%" -ClusterName "%EKS_CLUSTER_NAME%" -RoleArn "%LBC_ROLE_ARN%" -AwsRegion "%EKS_AWS_REGION%" -VpcId "%EKS_VPC_ID%" -ChartVersion "%HELM_CHART_VERSION%"
                             if errorlevel 1 exit /b 1
                         '''
                     }

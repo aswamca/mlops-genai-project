@@ -2,6 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$HelmExe,
     [Parameter(Mandatory = $true)][string]$ClusterName,
     [Parameter(Mandatory = $true)][string]$RoleArn,
+    [Parameter(Mandatory = $true)][string]$AwsRegion,
+    [Parameter(Mandatory = $true)][string]$VpcId,
     [Parameter(Mandatory = $true)][string]$ChartVersion
 )
 
@@ -32,6 +34,8 @@ if ($LASTEXITCODE -ne 0) {
     --version $ChartVersion `
     --namespace kube-system `
     --set "clusterName=$ClusterName" `
+    --set "region=$AwsRegion" `
+    --set "vpcId=$VpcId" `
     --set serviceAccount.create=false `
     --set serviceAccount.name=aws-load-balancer-controller `
     --wait --timeout 10m
