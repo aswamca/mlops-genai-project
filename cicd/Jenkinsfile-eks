@@ -4,8 +4,8 @@ pipeline {
     parameters {
         choice(
             name: 'ACTION',
-            choices: ['deploy', 'destroy'],
-            description: 'Deploy the learning EKS stack, or remove only its Terraform-managed resources'
+            choices: ['deploy', 'destroy', 'plan'],
+            description: 'Deploy the learning EKS stack, destroy only its Terraform-managed resources, or create a plan without applying it'
         )
         string(
             name: 'PUBLIC_ACCESS_CIDR',
@@ -63,10 +63,13 @@ pipeline {
                     if errorlevel 1 exit /b 1
                     where terraform
                     if errorlevel 1 exit /b 1
+                    if /i "%ACTION%"=="plan" goto :tools_ready
                     where kubectl
                     if errorlevel 1 exit /b 1
+                    if /i "%ACTION%"=="destroy" goto :tools_ready
                     where docker
                     if errorlevel 1 exit /b 1
+                    :tools_ready
                     aws sts get-caller-identity --region "%AWS_REGION%" >nul
                     if errorlevel 1 exit /b 1
                 '''
@@ -100,6 +103,9 @@ pipeline {
         }
 
         stage('Install pinned Helm') {
+            when {
+                expression { params.ACTION != 'plan' }
+            }
             steps {
                 bat '''
                     @echo off
@@ -138,10 +144,6 @@ pipeline {
                         )
                     '''
                 }
-                input(
-                    message: "Review the Terraform plan in the console output. This can create or destroy billable AWS resources. Continue?",
-                    ok: 'Continue'
-                )
             }
         }
 
