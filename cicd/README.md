@@ -342,12 +342,16 @@ agent {
 
 The EKS pipeline requires Jenkins credentials `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, and `AWS_ACCOUNT_ID`. Its Windows agent must have
-Terraform, AWS CLI, kubectl, and Docker Desktop available. The job downloads a
-pinned Helm release and verifies its SHA-256 before use. For each deploy or
-destroy run, supply the public IPv4 `/32`, application hostname, hosted-zone
-ID, and globally unique Cognito domain prefix. The Terraform root reads the
-existing SageMaker/S3/API-ECR outputs from the original state key and stores
-the new EKS stack at a separate state key.
+Terraform and AWS CLI available; deploy/destroy also require kubectl, and
+deploy additionally requires Docker. Deploy/destroy download a pinned Helm
+release and verify its SHA-256 before use. Supply the public IPv4 `/32`,
+application hostname, hosted-zone ID, and globally unique Cognito domain
+prefix. Select `plan` to create a deployment plan without applying it, or
+`destroy-plan` to create a destroy plan without removing resources. `deploy`
+applies the deployment plan and continues with the application deployment;
+`destroy` removes the stack's Terraform-managed resources. The Terraform root
+reads the existing SageMaker/S3/API-ECR outputs from the original state key and
+stores the new EKS stack at a separate state key.
 
 ### Jenkins pipeline setup
 

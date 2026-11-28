@@ -4,8 +4,8 @@ pipeline {
     parameters {
         choice(
             name: 'ACTION',
-            choices: ['deploy', 'destroy', 'plan'],
-            description: 'Deploy the learning EKS stack, destroy only its Terraform-managed resources, or create a plan without applying it'
+            choices: ['deploy', 'destroy', 'plan', 'destroy-plan'],
+            description: 'Deploy, destroy, create a deployment plan, or create a destroy plan without applying it'
         )
         string(
             name: 'PUBLIC_ACCESS_CIDR',
@@ -64,9 +64,10 @@ pipeline {
                     where terraform
                     if errorlevel 1 exit /b 1
                     if /i "%ACTION%"=="plan" goto :tools_ready
+                    if /i "%ACTION%"=="destroy-plan" goto :tools_ready
                     where kubectl
                     if errorlevel 1 exit /b 1
-                    if /i "%ACTION%"=="destroy" goto :tools_ready
+                    if /i not "%ACTION%"=="deploy" goto :tools_ready
                     where docker
                     if errorlevel 1 exit /b 1
                     :tools_ready
@@ -104,7 +105,7 @@ pipeline {
 
         stage('Install pinned Helm') {
             when {
-                expression { params.ACTION != 'plan' }
+                expression { params.ACTION == 'deploy' || params.ACTION == 'destroy' }
             }
             steps {
                 bat '''
@@ -138,6 +139,8 @@ pipeline {
                     bat '''
                         @echo off
                         if /i "%ACTION%"=="destroy" (
+                            terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                        ) else if /i "%ACTION%"=="destroy-plan" (
                             terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
                         ) else (
                             terraform plan -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
