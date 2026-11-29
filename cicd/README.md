@@ -369,6 +369,9 @@ authentication actions on the Ingress. The Jenkins deploy applies changes to
 these roles. EKS console access to view Kubernetes nodes is separate and
 requires an access entry/policy for the IAM principal signed in to the AWS
 console.
+The API Deployment has one replica and uses `maxSurge: 0` with
+`maxUnavailable: 1` to fit updates on the single small node; expect a brief API
+interruption while the old pod is replaced.
 The Terraform-managed console access entry looks up the `AccountFullAccessRole`
 IAM role used by the federated console session and uses its canonical IAM ARN,
 including any IAM path, for the access entry. If the console uses a different
