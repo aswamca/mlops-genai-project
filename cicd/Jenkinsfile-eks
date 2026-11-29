@@ -1,10 +1,6 @@
 pipeline {
     agent any
 
-    options {
-        ansiColor('xterm')
-    }
-
     parameters {
         choice(
             name: 'ACTION',
@@ -48,14 +44,14 @@ pipeline {
     stages {
         stage('Checkout') {
             steps {
-                echo "\u001B[1;35m========== STAGE: Checkout ==========\u001B[0m"
+                echo "========== STAGE: Checkout =========="
                 checkout scm
             }
         }
 
         stage('Validate inputs and tools') {
             steps {
-                echo "\u001B[1;35m========== STAGE: Validate inputs and tools ==========\u001B[0m"
+                echo "========== STAGE: Validate inputs and tools =========="
                 bat '''
                     @echo off
                     if "%PUBLIC_ACCESS_CIDR%"=="" exit /b 2
@@ -88,7 +84,7 @@ pipeline {
 
         stage('Prepare remote state bucket') {
             steps {
-                echo "\u001B[1;35m========== STAGE: Prepare remote state bucket ==========\u001B[0m"
+                echo "========== STAGE: Prepare remote state bucket =========="
                 bat '''
                     @echo off
                     aws s3api head-bucket --bucket "%TF_STATE_BUCKET%" --region "%AWS_REGION%" >nul 2>&1
@@ -113,7 +109,7 @@ pipeline {
                 expression { params.ACTION == 'deploy' || params.ACTION == 'destroy' || params.ACTION == 'destroy-eks-nat' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Install pinned Helm ==========\u001B[0m"
+                echo "========== STAGE: Install pinned Helm =========="
                 bat '''
                     @echo off
                     powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\install-helm.ps1 -ToolsDirectory "%WORKSPACE%\\tools\\helm"
@@ -124,7 +120,7 @@ pipeline {
 
         stage('Terraform init and validate') {
             steps {
-                echo "\u001B[1;35m========== STAGE: Terraform init and validate ==========\u001B[0m"
+                echo "========== STAGE: Terraform init and validate =========="
                 dir("${env.TF_ROOT}") {
                     bat '''
                         @echo off
@@ -142,7 +138,7 @@ pipeline {
 
         stage('Review Terraform plan') {
             steps {
-                echo "\u001B[1;35m========== STAGE: Review Terraform plan ==========\u001B[0m"
+                echo "========== STAGE: Review Terraform plan =========="
                 dir("${env.TF_ROOT}") {
                     bat '''
                         @echo off
@@ -167,7 +163,7 @@ pipeline {
                 expression { params.ACTION == 'destroy-eks-nat' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Validate selective destroy scope ==========\u001B[0m"
+                echo "========== STAGE: Validate selective destroy scope =========="
                 dir("${env.TF_ROOT}") {
                     bat '''
                         @echo off
@@ -183,7 +179,7 @@ pipeline {
                 expression { params.ACTION == 'destroy' || params.ACTION == 'destroy-eks-nat' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Delete app ingress before teardown ==========\u001B[0m"
+                echo "========== STAGE: Delete app ingress before teardown =========="
                 bat '''
                     @echo off
                     powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\cleanup-eks-app.ps1 -AwsRegion "%AWS_REGION%" -ClusterName "predml-learning-eks" -HelmExe "%WORKSPACE%\\tools\\helm\\helm.exe"
@@ -197,7 +193,7 @@ pipeline {
                 expression { params.ACTION == 'deploy' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Apply Terraform foundation ==========\u001B[0m"
+                echo "========== STAGE: Apply Terraform foundation =========="
                 dir("${env.TF_ROOT}") {
                     bat 'terraform apply -input=false -auto-approve tfplan'
                 }
@@ -209,7 +205,7 @@ pipeline {
                 expression { params.ACTION == 'destroy' || params.ACTION == 'destroy-eks-nat' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Destroy Terraform stack ==========\u001B[0m"
+                echo "========== STAGE: Destroy Terraform stack =========="
                 dir("${env.TF_ROOT}") {
                     bat 'terraform apply -input=false -auto-approve tfplan'
                 }
@@ -221,7 +217,7 @@ pipeline {
                 expression { params.ACTION == 'deploy' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Build and push AWS API and UI images ==========\u001B[0m"
+                echo "========== STAGE: Build and push AWS API and UI images =========="
                 script {
                     def uiRepository = bat(
                         script: 'terraform -chdir=%TF_ROOT% output -raw ui_image_repository_uri',
@@ -293,7 +289,7 @@ pipeline {
                 expression { params.ACTION == 'deploy' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Configure EKS and install Load Balancer Controller ==========\u001B[0m"
+                echo "========== STAGE: Configure EKS and install Load Balancer Controller =========="
                 bat '''
                     @echo off
                     aws eks update-kubeconfig --region "%AWS_REGION%" --name predml-learning-eks
@@ -337,7 +333,7 @@ pipeline {
                 expression { params.ACTION == 'deploy' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Deploy API, UI, and public ALB ==========\u001B[0m"
+                echo "========== STAGE: Deploy API, UI, and public ALB =========="
                 script {
                     def apiRole = bat(script: 'terraform -chdir=%TF_ROOT% output -raw api_pod_role_arn', returnStdout: true).trim().split('\r?\n')[-1]
                     def lbcRole = bat(script: 'terraform -chdir=%TF_ROOT% output -raw load_balancer_controller_role_arn', returnStdout: true).trim().split('\r?\n')[-1]
@@ -393,7 +389,7 @@ pipeline {
                 expression { params.ACTION == 'deploy' }
             }
             steps {
-                echo "\u001B[1;35m========== STAGE: Publish Route 53 alias and application URL ==========\u001B[0m"
+                echo "========== STAGE: Publish Route 53 alias and application URL =========="
                 script {
                     def lbDns = bat(
                         script: 'kubectl get ingress predml-web -n predml -o jsonpath={.status.loadBalancer.ingress[0].hostname}',

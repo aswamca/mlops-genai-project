@@ -348,8 +348,8 @@ release and verify its SHA-256 before use. Supply the public IPv4 `/32`,
 application hostname, hosted-zone ID, and globally unique Cognito domain
 prefix. Select `plan` to create a deployment plan without applying it, or
 `destroy-plan` to create a full destroy plan without removing resources.
-Install the Jenkins **AnsiColor** plugin to display the pipeline's magenta
-stage banners in color in the build console.
+The pipeline prints plain-text stage banners in the build console; no color
+plugin is required.
 Select `destroy-eks-nat-plan` to plan removal of only the EKS cluster and NAT
 Gateway/EIP; it does not apply the plan. `destroy-eks-nat` creates and applies
 that same selective plan after verifying it contains no out-of-scope changes
