@@ -37,9 +37,6 @@ pipeline {
         TF_ROOT               = 'PredML\\AWS\\terraform\\eks-lab'
         TF_STATE_BUCKET       = 'predml-terraform-state-ap-southeast-2'
         TF_STATE_KEY          = 'predml/learning-eks/terraform.tfstate'
-        API_REPOSITORY        = 'predml-api'
-        UI_BUILD_TAG          = "jenkins-${BUILD_NUMBER}"
-        API_BUILD_TAG         = "aws-jenkins-${BUILD_NUMBER}"
         LBC_HELM_VERSION      = '1.14.1'
         TF_CLI_ARGS           = '-no-color'
     }
@@ -219,9 +216,25 @@ pipeline {
                         script: 'terraform -chdir=%TF_ROOT% output -raw api_image_repository_uri',
                         returnStdout: true
                     ).trim().split('\r?\n')[-1]
+                    def apiFingerprint = bat(
+                        script: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\get-docker-context-hash.ps1 -ContextRoot PredML\\AWS -DockerfilePath docker\\api-eks.Dockerfile -IncludePath src',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    def uiFingerprint = bat(
+                        script: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\get-docker-context-hash.ps1 -ContextRoot PredML\\AWS\\ui -DockerfilePath Dockerfile -IncludePath nginx.conf,index.html',
+                        returnStdout: true
+                    ).trim().split('\r?\n')[-1]
+                    env.API_BUILD_TAG = "sha-${apiFingerprint}"
+                    env.UI_BUILD_TAG = "sha-${uiFingerprint}"
+                    def apiRepositoryName = apiRepository.substring(apiRepository.lastIndexOf('/') + 1)
+                    def uiRepositoryName = uiRepository.substring(uiRepository.lastIndexOf('/') + 1)
                     withEnv([
                         "UI_REPOSITORY_URI=${uiRepository}",
-                        "API_REPOSITORY_URI=${apiRepository}"
+                        "API_REPOSITORY_URI=${apiRepository}",
+                        "API_REPOSITORY_NAME=${apiRepositoryName}",
+                        "UI_REPOSITORY_NAME=${uiRepositoryName}",
+                        "API_BUILD_TAG=${env.API_BUILD_TAG}",
+                        "UI_BUILD_TAG=${env.UI_BUILD_TAG}"
                     ]) {
                         bat '''
                             @echo off
@@ -229,15 +242,31 @@ pipeline {
                             aws ecr get-login-password --region "%AWS_REGION%" | docker login --username AWS --password-stdin "%ECR_REGISTRY%"
                             if errorlevel 1 exit /b 1
 
-                            docker build -f PredML\\AWS\\docker\\api-eks.Dockerfile -t "%API_REPOSITORY_URI%:%API_BUILD_TAG%" PredML\\AWS
+                            aws ecr batch-get-image --repository-name "%API_REPOSITORY_NAME%" --image-ids imageTag=%API_BUILD_TAG% --query "images[0].imageId.imageTag" --output text > api-image-check.txt
                             if errorlevel 1 exit /b 1
-                            docker push "%API_REPOSITORY_URI%:%API_BUILD_TAG%"
-                            if errorlevel 1 exit /b 1
+                            set /p "API_EXISTING_TAG="<api-image-check.txt
+                            del api-image-check.txt
+                            if /i "%API_EXISTING_TAG%"=="%API_BUILD_TAG%" (
+                                echo API image %API_BUILD_TAG% already exists in ECR; skipping build and push.
+                            ) else (
+                                docker build -f PredML\\AWS\\docker\\api-eks.Dockerfile -t "%API_REPOSITORY_URI%:%API_BUILD_TAG%" PredML\\AWS
+                                if errorlevel 1 exit /b 1
+                                docker push "%API_REPOSITORY_URI%:%API_BUILD_TAG%"
+                                if errorlevel 1 exit /b 1
+                            )
 
-                            docker build -f PredML\\AWS\\ui\\Dockerfile -t "%UI_REPOSITORY_URI%:%UI_BUILD_TAG%" PredML\\AWS\\ui
+                            aws ecr batch-get-image --repository-name "%UI_REPOSITORY_NAME%" --image-ids imageTag=%UI_BUILD_TAG% --query "images[0].imageId.imageTag" --output text > ui-image-check.txt
                             if errorlevel 1 exit /b 1
-                            docker push "%UI_REPOSITORY_URI%:%UI_BUILD_TAG%"
-                            if errorlevel 1 exit /b 1
+                            set /p "UI_EXISTING_TAG="<ui-image-check.txt
+                            del ui-image-check.txt
+                            if /i "%UI_EXISTING_TAG%"=="%UI_BUILD_TAG%" (
+                                echo UI image %UI_BUILD_TAG% already exists in ECR; skipping build and push.
+                            ) else (
+                                docker build -f PredML\\AWS\\ui\\Dockerfile -t "%UI_REPOSITORY_URI%:%UI_BUILD_TAG%" PredML\\AWS\\ui
+                                if errorlevel 1 exit /b 1
+                                docker push "%UI_REPOSITORY_URI%:%UI_BUILD_TAG%"
+                                if errorlevel 1 exit /b 1
+                            )
                         '''
                     }
                 }

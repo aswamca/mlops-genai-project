@@ -530,9 +530,15 @@ Jenkins workspace. Docker build cache and unrelated local images, including
 `predml-local/api:latest`, `predml-local/batch:latest`, and
 `predml-local/mlflow:latest`, are not removed.
 
-The AWS identity used by Jenkins must allow `ecr:DescribeImages` and
-`ecr:BatchDeleteImage` on both image repositories, in addition to the existing
-ECR login and push permissions.
+The AWS identity used by Jenkins must allow `ecr:BatchGetImage` on both image
+repositories so the EKS pipeline can reuse an image when its Docker inputs have
+not changed. It must also allow `ecr:DescribeImages` and `ecr:BatchDeleteImage`
+on both image repositories, in addition to the existing ECR login and push
+permissions.
+
+The EKS pipeline tags API and UI images from their Dockerfile and build-input
+content. It checks ECR for that tag and skips the build and push when the image
+already exists; changes to the corresponding build inputs produce a new tag.
 
 #### Triggering builds
 
