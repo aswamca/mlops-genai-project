@@ -362,6 +362,21 @@ IRSA roles, as well as the NAT Gateway/EIP, and removes the private route to
 the NAT. The Terraform root reads the existing SageMaker/S3/API-ECR outputs
 from the original state key and stores the new EKS stack at a separate state
 key.
+The Terraform-managed API pod role grants access to the configured model and
+feature data in S3, including listing the `input/` prefix. The Load Balancer
+Controller role includes `cognito-idp:DescribeUserPoolClient` for Cognito
+authentication actions on the Ingress. The Jenkins deploy applies changes to
+these roles. EKS console access to view Kubernetes nodes is separate and
+requires an access entry/policy for the IAM principal signed in to the AWS
+console.
+The Terraform-managed console access entry targets the `AccountFullAccessRole`
+IAM role used by the federated console session and associates
+`AmazonEKSAdminViewPolicy` at cluster scope. If the console uses a different
+role, override `console_access_role_arn` when running Terraform. The Jenkins
+AWS principal also needs `eks:CreateAccessEntry` and
+`eks:AssociateAccessPolicy` on this cluster to apply the access entry.
+`AmazonEKSAdminViewPolicy` is read-only but can expose Kubernetes Secrets; use
+the narrower `AmazonEKSViewPolicy` instead if that visibility is not intended.
 
 ### Jenkins pipeline setup
 

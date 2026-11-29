@@ -35,6 +35,7 @@ resource "aws_iam_policy" "load_balancer_controller" {
         Action = [
           "acm:DescribeCertificate",
           "acm:ListCertificates",
+          "cognito-idp:DescribeUserPoolClient",
           "ec2:DescribeAccountAttributes",
           "ec2:DescribeAddresses",
           "ec2:DescribeAvailabilityZones",
@@ -173,7 +174,7 @@ resource "aws_iam_role_policy" "api" {
             "s3:prefix" = [
               "features/online/*",
               "features/offline/*",
-              "input/product_master.json",
+              "input/*",
               "model-registry/*",
               "predictions/batch/forecast/*"
             ]
@@ -186,8 +187,8 @@ resource "aws_iam_role_policy" "api" {
         Resource = "${var.data_bucket_arn}/predictions/batch/forecast/*"
       },
       {
-        Effect = "Allow"
-        Action = ["sagemaker:ListModelPackages"]
+        Effect   = "Allow"
+        Action   = ["sagemaker:ListModelPackages"]
         Resource = "*"
       },
       {

@@ -22,6 +22,10 @@ variable "node_role_arn" {
   type = string
 }
 
+variable "console_access_role_arn" {
+  type = string
+}
+
 variable "public_access_cidr" {
   type = string
 }

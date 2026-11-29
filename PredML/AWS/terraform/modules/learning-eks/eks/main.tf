@@ -20,6 +20,23 @@ resource "aws_eks_cluster" "this" {
   }
 }
 
+resource "aws_eks_access_entry" "console_view" {
+  cluster_name      = aws_eks_cluster.this.name
+  principal_arn     = var.console_access_role_arn
+  type              = "STANDARD"
+  kubernetes_groups = []
+}
+
+resource "aws_eks_access_policy_association" "console_view" {
+  cluster_name  = aws_eks_cluster.this.name
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSAdminViewPolicy"
+  principal_arn = aws_eks_access_entry.console_view.principal_arn
+
+  access_scope {
+    type = "cluster"
+  }
+}
+
 resource "aws_eks_node_group" "this" {
   cluster_name    = aws_eks_cluster.this.name
   node_group_name = "${var.project_name}-nodes"
