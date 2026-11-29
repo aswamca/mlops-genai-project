@@ -29,7 +29,7 @@ output "nat_gateway_id" {
 }
 
 output "api_image_repository_uri" {
-  description = "Existing API ECR repository URI used by the deployment pipeline for content-addressed AWS-ready images."
+  description = "Existing API ECR repository URI used by the deployment pipeline for eksapi-sha content-addressed images."
   value       = local.api_repo_uri
 }
 

@@ -441,8 +441,7 @@ Run `PredML-Images` in Jenkins. It builds and pushes:
 
 - `predml-batch:<build-number>`
 - `predml-batch:latest`
-- `predml-api:<build-number>`
-- `predml-api:latest`
+- `predml-api:batchapi-sha-<hash>` when the API build inputs change
 
 Use **Build with Parameters** and select `BUILD_TARGET`:
 
@@ -451,9 +450,12 @@ Use **Build with Parameters** and select `BUILD_TARGET`:
 - `api` builds only the realtime API image.
 - `both` builds both images.
 
-After a successful push, Jenkins removes those local Docker tags and keeps
-the three newest numeric build images in each ECR repository. The mutable
-`latest` tag remains on the current image.
+The batch image keeps its three newest numeric build tags and the mutable
+`latest` tag. The batch API image is tagged from its Dockerfile and copied
+build-input content; Jenkins checks ECR first and skips the API build and push
+when the corresponding `batchapi-sha-<hash>` image already exists. The EKS
+pipeline uses `eksapi-sha-<hash>` for its separate API image in the same
+repository. Jenkins also removes the pushed local Docker tags.
 
 When running the SageMaker trigger manually, enter only the immutable batch image tag, such as `16`, in `ECR_IMAGE_TAG`. Do not enter a full image URI or `ECR_IMAGE_TAG=16`.
 
@@ -760,12 +762,12 @@ README instead.
 
 #### 1. Use the existing realtime API image
 
-The realtime API image is already published to the Terraform-created
-`predml-api` ECR repository by the Jenkins image pipeline. Deploy the existing
-immutable `predml-api:<build-number>` tag; do not create another repository or
-push another image for the EKS setup. Build and push a new tag with
-`BUILD_TARGET=api` only when the API code changes. Confirm that the EKS worker
-node role or pod identity can pull from this ECR repository.
+The realtime API image is published to the existing `predml-api` ECR
+repository by the Jenkins image pipeline. For this application, deploy the
+`batchapi-sha-<hash>` image tag; do not create another repository. The EKS
+learning-lab pipeline also stores its separate AWS-specific image in this
+repository using `eksapi-sha-<hash>`. Confirm that the EKS worker node role or
+pod identity can pull from this ECR repository.
 
 #### 2. Prepare the EKS cluster
 
@@ -1136,9 +1138,10 @@ internet-facing. Cognito sign-in and API authorization are additional,
 separate controls.
 
 The existing API image is already in the Terraform-created `predml-api` ECR
-repository. **Do not create a new ECR repository or push an image for this
-setup.** Select an existing immutable Jenkins build tag. Build and push only
-if the API code changes.
+repository. For the AWS-specific API used by this EKS learning lab, select the
+`eksapi-sha-<hash>` tag. **Do not create another ECR repository.** The
+`Jenkinsfile-eks` pipeline checks for this content-based tag and only builds
+and pushes when the EKS API build inputs have changed.
 
 The EKS cluster, NAT Gateway, and ALB can consume your remaining AWS credits
 while running. Create them only when ready to work through the setup, monitor
@@ -1306,9 +1309,9 @@ Open **VPC** → **Route tables** and verify:
 #### Phase 4 — Use the existing API image; do not push another image
 
 1. Open **ECR** → **Repositories** → `predml-api` → **Images**.
-2. Choose an immutable Jenkins build tag such as
-   `predml-api:<build-number>` and copy the full image URI. Do not select
-   `latest` for a controlled deployment.
+2. Choose the `batchapi-sha-<hash>` tag for the main realtime API and copy the
+   full image URI. The separate EKS learning-lab API image uses the
+   `eksapi-sha-<hash>` tag. Do not select `latest` for a controlled deployment.
 3. Confirm the node role can pull that image. No `docker build`, `docker tag`,
    `docker push`, or new ECR repository is needed for this setup.
 4. Adapt the existing API Deployment and `ClusterIP` Service under
@@ -1640,7 +1643,8 @@ company network must have private connectivity and DNS resolution to the VPC.
 Important current-state note: the `predml-api` image is already published to
 ECR by the existing build pipeline. Do not create a separate `fastapi-app`
 repository or rebuild/push the image unless the API code changes. Select the
-immutable `predml-api:<build-number>` image tag that Jenkins already pushed.
+immutable `predml-api:batchapi-sha-<hash>` image tag that Jenkins already
+pushed.
 The API currently does not enforce department authorization; the secure
 authorization implementation and its tests are still required before Ops use.
 
@@ -1653,8 +1657,9 @@ Company deployment reference:
 3. Use company SSO (federated through Cognito or an approved OIDC provider)
    and HTTPS. Authentication confirms who signed in; the API must separately
    verify trusted identity claims and authorize Ops while denying HR.
-4. Deploy the existing immutable `predml-api` image tag; no image push is
-   required unless API code changes. Deploy the GUI separately when available.
+4. Deploy the existing immutable `predml-api:batchapi-sha-<hash>` image tag;
+   Jenkins only pushes a new batch API image when its build inputs change.
+   Deploy the GUI separately when available.
 5. Before Ops access, implement and test the API authorization. The current
    API does not enforce the department restriction.
 

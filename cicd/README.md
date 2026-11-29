@@ -348,6 +348,8 @@ release and verify its SHA-256 before use. Supply the public IPv4 `/32`,
 application hostname, hosted-zone ID, and globally unique Cognito domain
 prefix. Select `plan` to create a deployment plan without applying it, or
 `destroy-plan` to create a full destroy plan without removing resources.
+Install the Jenkins **AnsiColor** plugin to display the pipeline's magenta
+stage banners in color in the build console.
 Select `destroy-eks-nat-plan` to plan removal of only the EKS cluster and NAT
 Gateway/EIP; it does not apply the plan. `destroy-eks-nat` creates and applies
 that same selective plan after verifying it contains no out-of-scope changes
@@ -521,24 +523,40 @@ source files copied by the API Dockerfile (`config.py`,
 `mlflow_registry.py`, `07_realtime_inference.py`, or `09_forecast.py`)
 changes. Batch changes also start the configured SageMaker training pipeline.
 
-After each image is successfully pushed, the job removes the local tags for
-that image and prunes older numeric build-tagged images from the matching ECR
-repository. It keeps the three newest build images per repository; the `latest`
-tag remains on the most recently pushed image. Other custom-tagged ECR images
-are not pruned. The `post` cleanup still logs out of ECR and deletes the
-Jenkins workspace. Docker build cache and unrelated local images, including
+After the batch image is successfully pushed, the job removes its local tags
+and prunes older numeric build-tagged images from `predml-batch`. It keeps the
+three newest batch build images; the `latest` tag remains on the most recently
+pushed batch image. The API image uses `batchapi-sha-<hash>` tags and is not
+pruned by this numeric-tag cleanup. Other custom-tagged ECR images are not
+pruned. The `post` cleanup still logs out of ECR and deletes the Jenkins
+workspace. Docker build cache and unrelated local images, including
 `predml-local/api:latest`, `predml-local/batch:latest`, and
 `predml-local/mlflow:latest`, are not removed.
 
 The AWS identity used by Jenkins must allow `ecr:BatchGetImage` on both image
-repositories so the EKS pipeline can reuse an image when its Docker inputs have
-not changed. It must also allow `ecr:DescribeImages` and `ecr:BatchDeleteImage`
-on both image repositories, in addition to the existing ECR login and push
-permissions.
+repositories so the EKS and batch API pipelines can reuse images when their
+Docker inputs have not changed. It must also allow `ecr:DescribeImages` and
+`ecr:BatchDeleteImage` on both image repositories, in addition to the existing
+ECR login and push permissions.
+
+The batch API image uses a `batchapi-sha-<hash>` tag calculated from its
+Dockerfile and copied build inputs. The job checks ECR for this tag and skips
+the API image build and push when it already exists. The EKS API image uses
+`eksapi-sha-<hash>` in the same `predml-api` repository, keeping the two API
+images identifiable even though they share a repository.
 
 The EKS pipeline tags API and UI images from their Dockerfile and build-input
 content. It checks ECR for that tag and skips the build and push when the image
 already exists; changes to the corresponding build inputs produce a new tag.
+This content-hash tag is different from an ECR image digest: the pipeline
+calculates the hash from the build inputs before building, so it can check ECR
+and avoid rebuilding. An ECR digest identifies the resulting image after it has
+been built. Multiple tags can point to the same digest, as happened when
+`jenkins-6` and `jenkins-7` referred to identical image contents. Those
+Jenkins-numbered tags identify builds, not source content, so they cannot tell
+the pipeline whether the next build's inputs have changed. The EKS pipeline
+uses `eksapi-sha-<hash>` for its API image and `sha-<hash>` for its UI image
+for this pre-build lookup instead.
 
 #### Triggering builds
 
