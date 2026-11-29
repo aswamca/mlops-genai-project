@@ -369,11 +369,11 @@ authentication actions on the Ingress. The Jenkins deploy applies changes to
 these roles. EKS console access to view Kubernetes nodes is separate and
 requires an access entry/policy for the IAM principal signed in to the AWS
 console.
-The Terraform-managed console access entry targets the `AccountFullAccessRole`
-IAM role used by the federated console session and associates
-`AmazonEKSAdminViewPolicy` at cluster scope. If the console uses a different
-role, override `console_access_role_arn` when running Terraform. The Jenkins
-AWS principal also needs `eks:CreateAccessEntry` and
+The Terraform-managed console access entry looks up the `AccountFullAccessRole`
+IAM role used by the federated console session and uses its canonical IAM ARN,
+including any IAM path, for the access entry. If the console uses a different
+role, override `console_access_role_name` when running Terraform. The Jenkins
+AWS principal also needs `iam:GetRole`, `eks:CreateAccessEntry`, and
 `eks:AssociateAccessPolicy` on this cluster to apply the access entry.
 `AmazonEKSAdminViewPolicy` is read-only but can expose Kubernetes Secrets; use
 the narrower `AmazonEKSViewPolicy` instead if that visibility is not intended.

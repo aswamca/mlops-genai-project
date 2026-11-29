@@ -20,9 +20,13 @@ resource "aws_eks_cluster" "this" {
   }
 }
 
+data "aws_iam_role" "console_access" {
+  name = var.console_access_role_name
+}
+
 resource "aws_eks_access_entry" "console_view" {
   cluster_name      = aws_eks_cluster.this.name
-  principal_arn     = var.console_access_role_arn
+  principal_arn     = data.aws_iam_role.console_access.arn
   type              = "STANDARD"
   kubernetes_groups = []
 }

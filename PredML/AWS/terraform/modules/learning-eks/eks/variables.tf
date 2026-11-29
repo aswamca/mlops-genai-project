@@ -22,7 +22,7 @@ variable "node_role_arn" {
   type = string
 }
 
-variable "console_access_role_arn" {
+variable "console_access_role_name" {
   type = string
 }
 

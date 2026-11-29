@@ -34,10 +34,10 @@ variable "cluster_name" {
   default     = "predml-learning-eks"
 }
 
-variable "console_access_role_arn" {
-  description = "IAM role used by the AWS console that receives read-only EKS Kubernetes access."
+variable "console_access_role_name" {
+  description = "IAM role name used by the AWS console that receives read-only EKS Kubernetes access."
   type        = string
-  default     = "arn:aws:iam::537751921146:role/AccountFullAccessRole"
+  default     = "AccountFullAccessRole"
 }
 
 variable "enable_eks_resources" {

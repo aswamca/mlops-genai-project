@@ -42,18 +42,18 @@ module "eks" {
   count  = var.enable_eks_resources ? 1 : 0
   source = "../modules/learning-eks/eks"
 
-  project_name            = var.project_name
-  cluster_name            = var.cluster_name
-  kubernetes_version      = var.kubernetes_version
-  private_subnet_ids      = module.networking.private_subnet_ids
-  cluster_role_arn        = module.iam_base.cluster_role_arn
-  node_role_arn           = module.iam_base.node_role_arn
-  console_access_role_arn = var.console_access_role_arn
-  public_access_cidr      = var.public_access_cidr
-  instance_types          = var.instance_types
-  node_desired_size       = var.node_desired_size
-  node_min_size           = var.node_min_size
-  node_max_size           = var.node_max_size
+  project_name             = var.project_name
+  cluster_name             = var.cluster_name
+  kubernetes_version       = var.kubernetes_version
+  private_subnet_ids       = module.networking.private_subnet_ids
+  cluster_role_arn         = module.iam_base.cluster_role_arn
+  node_role_arn            = module.iam_base.node_role_arn
+  console_access_role_name = var.console_access_role_name
+  public_access_cidr       = var.public_access_cidr
+  instance_types           = var.instance_types
+  node_desired_size        = var.node_desired_size
+  node_min_size            = var.node_min_size
+  node_max_size            = var.node_max_size
 
   depends_on = [module.iam_base]
 }
