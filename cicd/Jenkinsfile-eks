@@ -139,21 +139,39 @@ pipeline {
         stage('Review Terraform plan') {
             steps {
                 echo "========== STAGE: Review Terraform plan =========="
-                dir("${env.TF_ROOT}") {
-                    bat '''
-                        @echo off
-                        if /i "%ACTION%"=="destroy" (
-                            terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
-                        ) else if /i "%ACTION%"=="destroy-plan" (
-                            terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
-                        ) else if /i "%ACTION%"=="destroy-eks-nat-plan" (
-                            terraform plan -input=false -out=tfplan -var="enable_eks_resources=false" -var="enable_nat_gateway=false" -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
-                        ) else if /i "%ACTION%"=="destroy-eks-nat" (
-                            terraform plan -input=false -out=tfplan -var="enable_eks_resources=false" -var="enable_nat_gateway=false" -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
-                        ) else (
-                            terraform plan -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
-                        )
-                    '''
+                script {
+                    def appAliasTarget = '|'
+                    if (params.ACTION == 'destroy-eks-nat' || params.ACTION == 'destroy-eks-nat-plan') {
+                        appAliasTarget = bat(
+                            script: '''
+                                @echo off
+                                powershell.exe -NoProfile -ExecutionPolicy Bypass -File PredML\\AWS\\scripts\\get-route53-alias-target.ps1 -HostedZoneId "%ROUTE53_ZONE_ID%" -RecordName "%APP_HOSTNAME%"
+                            ''',
+                            returnStdout: true
+                        ).trim().split('\\r?\\n')[-1]
+                    }
+                    def appAliasParts = appAliasTarget.split('\\|', -1)
+                    withEnv([
+                        "APP_ALIAS_DNS=${appAliasParts[0]}",
+                        "APP_ALIAS_ZONE_ID=${appAliasParts[1]}"
+                    ]) {
+                        dir("${env.TF_ROOT}") {
+                            bat '''
+                                @echo off
+                                if /i "%ACTION%"=="destroy" (
+                                    terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                                ) else if /i "%ACTION%"=="destroy-plan" (
+                                    terraform plan -destroy -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                                ) else if /i "%ACTION%"=="destroy-eks-nat-plan" (
+                                    terraform plan -input=false -out=tfplan -var="enable_eks_resources=false" -var="enable_nat_gateway=false" -var="alb_dns_name=%APP_ALIAS_DNS%" -var="alb_zone_id=%APP_ALIAS_ZONE_ID%" -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                                ) else if /i "%ACTION%"=="destroy-eks-nat" (
+                                    terraform plan -input=false -out=tfplan -var="enable_eks_resources=false" -var="enable_nat_gateway=false" -var="alb_dns_name=%APP_ALIAS_DNS%" -var="alb_zone_id=%APP_ALIAS_ZONE_ID%" -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                                ) else (
+                                    terraform plan -input=false -out=tfplan -var="public_access_cidr=%PUBLIC_ACCESS_CIDR%" -var="app_hostname=%APP_HOSTNAME%" -var="route53_zone_id=%ROUTE53_ZONE_ID%" -var="cognito_domain_prefix=%COGNITO_DOMAIN_PREFIX%"
+                                )
+                            '''
+                        }
+                    }
                 }
             }
         }
