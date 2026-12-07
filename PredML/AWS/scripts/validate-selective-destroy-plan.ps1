@@ -11,6 +11,8 @@ if ($LASTEXITCODE -ne 0) {
 $plan = ($planOutput -join [Environment]::NewLine) | ConvertFrom-Json
 $allowedAddresses = @(
     "module.eks[0].aws_eks_cluster.this",
+    "module.eks[0].aws_eks_access_entry.console_view",
+    "module.eks[0].aws_eks_access_policy_association.console_view",
     "module.eks[0].aws_eks_node_group.this",
     "module.eks[0].aws_iam_openid_connect_provider.this",
     "module.iam_irsa[0].aws_iam_policy.load_balancer_controller",
