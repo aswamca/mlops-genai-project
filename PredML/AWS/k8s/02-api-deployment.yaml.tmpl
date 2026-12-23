@@ -36,6 +36,12 @@ spec:
               value: "__S3_BUCKET__"
             - name: SAGEMAKER_MODEL_PACKAGE_GROUP
               value: "__MODEL_PACKAGE_GROUP_NAME__"
+            - name: BEDROCK_ENABLED
+              value: "true"
+            - name: BEDROCK_REGION
+              value: "__AWS_REGION__"
+            - name: BEDROCK_REPORT_MODEL_ID
+              value: "amazon.nova-lite-v1:0"
           readinessProbe:
             httpGet:
               path: /health

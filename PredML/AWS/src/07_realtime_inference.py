@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import math
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -11,12 +13,16 @@ import boto3
 import numpy as np
 import pandas as pd
 import uvicorn
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from config import (
     AWS_REGION,
+    BEDROCK_ENABLED,
+    BEDROCK_REGION,
+    BEDROCK_REPORT_MODEL_ID,
     FEATURE_COLUMNS,
     ONLINE_FILE,
     PRODUCT_MASTER_FILE,
@@ -26,7 +32,8 @@ from config import (
     s3_exists,
 )
 from sagemaker_registry import SageMakerXGBoostModel, load_approved_model
-from forecast_report import build_forecast_report
+from forecast_report import build_forecast_report, calculate_forecast_metrics
+from report_narrative import ReportNarrativeError, invoke_report_narrative
 
 
 class RuntimeArtifacts:
@@ -168,6 +175,9 @@ class ForecastReportRequest(BaseModel):
     frequency: Literal["daily", "weekly", "monthly", "quarterly", "half", "yearly"] = "daily"
 
 
+logger = logging.getLogger(__name__)
+
+
 @app.get("/")
 def root(request: Request) -> dict[str, object]:
     runtime: RuntimeArtifacts = request.app.state.runtime
@@ -228,12 +238,64 @@ def generate_forecast_report(payload: ForecastReportRequest, request: Request) -
         else:
             raise HTTPException(status_code=400, detail="Provide source_uri or forecasts.")
 
+        llm_model = BEDROCK_REPORT_MODEL_ID if BEDROCK_ENABLED else None
+        llm_status = "disabled"
+        llm_reason = "disabled"
+        narrative = None
+        input_tokens = None
+        output_tokens = None
+        started_at = time.monotonic()
+        if BEDROCK_ENABLED:
+            metrics = calculate_forecast_metrics(forecast_rows)
+            try:
+                bedrock = boto3.client("bedrock-runtime", region_name=BEDROCK_REGION)
+                narrative, input_tokens, output_tokens = invoke_report_narrative(
+                    metrics,
+                    client=bedrock,
+                    model_id=BEDROCK_REPORT_MODEL_ID,
+                )
+                llm_status = "success"
+                llm_reason = "validated_response"
+            except ReportNarrativeError:
+                llm_status = "fallback"
+                llm_reason = "invalid_response"
+            except ClientError as error:
+                llm_status = "fallback"
+                error_code = error.response.get("Error", {}).get("Code")
+                llm_reason = (
+                    error_code
+                    if isinstance(error_code, str)
+                    and error_code.replace("_", "").isalnum()
+                    and len(error_code) <= 64
+                    else "bedrock_request_failed"
+                )
+            except BotoCoreError:
+                llm_status = "fallback"
+                llm_reason = "bedrock_request_failed"
+
+        elapsed_ms = round((time.monotonic() - started_at) * 1000)
+        logger.info(
+            "forecast_report_bedrock status=%s model=%s region=%s duration_ms=%d "
+            "input_tokens=%s output_tokens=%s reason=%s",
+            llm_status,
+            llm_model or "not_configured",
+            BEDROCK_REGION if BEDROCK_ENABLED else "not_configured",
+            elapsed_ms,
+            input_tokens,
+            output_tokens,
+            llm_reason,
+        )
         pdf_bytes, report_name, metadata = build_forecast_report(
             forecast_rows,
             frequency=payload.frequency,
             model_version=request.app.state.runtime.version,
             source_uri=payload.source_uri,
+            narrative=narrative,
+            llm_status=llm_status,
+            llm_model=llm_model,
         )
+        if llm_model:
+            metadata["llm_model"] = llm_model
         report_key = f"reports/forecast/{report_name}"
         boto3.client("s3", region_name=AWS_REGION).put_object(
             Bucket=S3_BUCKET,
@@ -248,6 +310,25 @@ def generate_forecast_report(payload: ForecastReportRequest, request: Request) -
             headers={
                 "Content-Disposition": f'attachment; filename="{report_name}"',
                 "X-Report-S3-Key": report_key,
+                "X-LLM-Status": llm_status,
+                "X-LLM-Reason": llm_reason,
+                **(
+                    {
+                        "X-LLM-Model": llm_model,
+                        **(
+                            {"X-LLM-Input-Tokens": str(input_tokens)}
+                            if input_tokens is not None
+                            else {}
+                        ),
+                        **(
+                            {"X-LLM-Output-Tokens": str(output_tokens)}
+                            if output_tokens is not None
+                            else {}
+                        ),
+                    }
+                    if llm_model
+                    else {}
+                ),
             },
         )
     except HTTPException:

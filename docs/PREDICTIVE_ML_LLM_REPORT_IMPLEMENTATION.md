@@ -8,9 +8,10 @@ The current implementation already does three things:
 
 1. The forecasting API calculates the forecast and writes an aggregated CSV to S3.
 2. The UI displays the forecast JSON to the user.
-3. ReportLab creates a PDF containing an executive summary, key figures, trend chart, and highest forecast periods.
+3. ReportLab creates a PDF containing verified metrics, a trend chart, and highest forecast periods.
+4. When Bedrock reporting is enabled, the API requests a grounded narrative and includes it in the PDF.
 
-The PDF report is deterministic. PDF generation is not currently using an LLM.
+The PDF metrics and chart remain deterministic. Bedrock supplies only validated business narrative. The report response and UI distinguish a validated Bedrock response from a disabled call or deterministic fallback.
 
 ## What the LLM Will and Will Not Do
 
@@ -403,10 +404,60 @@ Status: Implemented.
 
 ### Phase 2: Bedrock narrative
 
-- Add Bedrock runtime client.
-- Generate structured business narrative.
-- Validate JSON and numeric grounding.
-- Store the narrative and PDF together.
+Status: Implemented in the AWS API. The EKS deployment enables Amazon Nova Lite by default; local or other deployments must set `BEDROCK_ENABLED=true`.
+
+- Invoke Bedrock using verified aggregate metrics.
+- Validate the structured JSON response and reject numeric claims.
+- Include validated narrative on a separate PDF page.
+- Show `X-LLM-Status` in the report response and UI; only a validated response is marked `success`.
+- Fall back to the deterministic report when Bedrock is disabled, unavailable, or returns invalid output.
+- Log status, model, latency, token usage, and a failure reason without logging forecast data or prompts.
+
+### Verify a Live Bedrock Report Call
+
+The forecast request does not call Bedrock. The LLM request happens when you click **Generate PDF report**.
+
+1. Confirm the deployed API has the Bedrock settings:
+
+   ```powershell
+   kubectl describe deployment predml-api -n predml |
+     Select-String -Pattern "BEDROCK_"
+   ```
+
+   The deployment should have `BEDROCK_ENABLED=true`, `BEDROCK_REPORT_MODEL_ID=amazon.nova-lite-v1:0`, and `BEDROCK_REGION` set to the intended AWS region. Also confirm the API IRSA role has `bedrock:InvokeModel` for the model and model access is enabled for the AWS account and region.
+
+2. Run a forecast in the UI, then click **Generate PDF report**. A successful call is confirmed in the UI by:
+
+   ```text
+   Bedrock call succeeded; narrative validated (amazon.nova-lite-v1:0).
+   ```
+
+   The generated PDF should include an **AI-Generated Business Insights** page. The API marks the call successful only after it has parsed and validated the Bedrock response.
+
+3. Check the API pod logs soon after generating the report:
+
+   ```powershell
+   kubectl logs -n predml deployment/predml-api --since=15m |
+     Select-String "forecast_report_bedrock"
+   ```
+
+   A successful entry looks like:
+
+   ```text
+   forecast_report_bedrock status=success model=amazon.nova-lite-v1:0 region=ap-southeast-2 duration_ms=... input_tokens=... output_tokens=... reason=validated_response
+   ```
+
+   Token counts may be `None` if Bedrock does not include usage metadata; `status=success` means the invocation returned a valid narrative.
+
+4. If the UI or logs show a fallback:
+
+   - `status=disabled`: check that `BEDROCK_ENABLED=true` is set on the deployed API, then redeploy it.
+   - `reason=AccessDeniedException`: check the API IRSA role policy and apply the EKS Terraform IAM change.
+   - `reason=bedrock_request_failed`: check the API's AWS credentials/IRSA, region, and connectivity to Bedrock.
+   - `reason=invalid_response`: Bedrock responded, but the result did not match the required narrative schema or included unverified numeric claims.
+   - No `forecast_report_bedrock` entry: verify the report request reached the updated API deployment and expand `--since=15m` if needed.
+
+   The API logs status, model, elapsed time, token counts, and a failure reason; they do not log the prompt or forecast data.
 
 ### Phase 3: Scheduled reports
 

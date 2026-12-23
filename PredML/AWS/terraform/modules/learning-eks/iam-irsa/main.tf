@@ -201,6 +201,13 @@ resource "aws_iam_role_policy" "api" {
         Effect   = "Allow"
         Action   = ["sagemaker:DescribeModelPackage"]
         Resource = local.model_package_arn_prefix
+      },
+      {
+        Effect = "Allow"
+        Action = ["bedrock:InvokeModel"]
+        Resource = [
+          "arn:aws:bedrock:${var.aws_region}::foundation-model/amazon.nova-lite-v1:0"
+        ]
       }
     ]
   })

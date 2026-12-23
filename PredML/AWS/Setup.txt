@@ -233,12 +233,28 @@ The API listens on port 8000 and exposes:
        S3_PREFIX=<optional-prefix>
        SAGEMAKER_MODEL_PACKAGE_GROUP=predml-cost-forecaster
 
+   Forecast report narrative uses Amazon Bedrock Nova Lite. The EKS API
+   deployment template enables it with BEDROCK_ENABLED=true and configures
+   BEDROCK_REGION from AWS_REGION and BEDROCK_REPORT_MODEL_ID as
+   amazon.nova-lite-v1:0. The API IRSA role must have bedrock:InvokeModel
+   permission for that model, and model access must be enabled in the AWS
+   account and region. Apply the EKS Terraform IAM changes and redeploy the
+   API image/manifests after updating the report implementation.
+
    The EKS API needs read access to approved SageMaker Model Registry package
    metadata and its S3 model artifact, as well as the required feature data.
    It does not need MLflow tracking-server access. Do not put long-lived AWS
    access keys in the pod.
    Configure liveness and readiness probes to call GET /health; the response
    reports the loaded model version.
+
+   To verify report generation, click Generate PDF report in the UI. A
+   successful Bedrock invocation and validated narrative is reported as
+   "Bedrock call succeeded; narrative validated". The deterministic fallback
+   is explicitly shown if Bedrock is disabled or fails. API logs include a
+   forecast_report_bedrock status=success event with model, duration, and
+   token counts only after Bedrock returns a valid response; no prompt or
+   forecast data is logged.
 
 4. Deploy the API Service and GUI
 

@@ -156,9 +156,15 @@
         link.remove();
         URL.revokeObjectURL(reportUrl);
         const reportKey = response.headers.get("X-Report-S3-Key");
-        statusBox.textContent = reportKey
-          ? `Report generated and saved to S3: ${reportKey}`
-          : "Report generated.";
+        const llmStatus = response.headers.get("X-LLM-Status");
+        const llmModel = response.headers.get("X-LLM-Model");
+        const llmReason = response.headers.get("X-LLM-Reason");
+        const llmMessage = llmStatus === "success"
+          ? `Bedrock call succeeded; narrative validated (${llmModel}).`
+          : llmStatus === "fallback"
+            ? `Bedrock call did not produce a usable narrative (${llmReason}); deterministic report used.`
+            : "Bedrock is disabled; deterministic report used.";
+        statusBox.textContent = `${reportKey ? `Report generated and saved to S3: ${reportKey}. ` : "Report generated. "}${llmMessage}`;
       } catch (error) {
         statusBox.textContent = "Could not generate the report.";
         statusBox.className = "error";

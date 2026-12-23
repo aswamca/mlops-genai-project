@@ -7,6 +7,7 @@ from typing import Iterable
 import pandas as pd
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
 
@@ -30,13 +31,7 @@ def _wrap(pdf: canvas.Canvas, text: str, x: float, y: float, width: float) -> fl
     return y
 
 
-def build_forecast_report(
-    forecast_rows: Iterable[dict],
-    *,
-    frequency: str,
-    model_version: str,
-    source_uri: str | None = None,
-) -> tuple[bytes, str, dict[str, float | int | str]]:
+def _forecast_frame(forecast_rows: Iterable[dict]) -> pd.DataFrame:
     frame = pd.DataFrame(forecast_rows)
     if frame.empty or not {"label", "predicted_cost"}.issubset(frame.columns):
         raise ValueError("Forecast data must contain label and predicted_cost columns.")
@@ -45,6 +40,48 @@ def build_forecast_report(
     frame = frame.dropna(subset=["predicted_cost"]).sort_values("label")
     if frame.empty:
         raise ValueError("Forecast data contains no numeric predicted_cost values.")
+    if frame["label"].isna().any():
+        raise ValueError("Forecast data contains periods without a label.")
+    return frame.groupby("label", as_index=False, sort=True)["predicted_cost"].sum()
+
+
+def calculate_forecast_metrics(forecast_rows: Iterable[dict]) -> dict[str, object]:
+    frame = _forecast_frame(forecast_rows)
+    values = frame["predicted_cost"].astype(float)
+    first_average = float(values.head(min(3, len(values))).mean())
+    last_average = float(values.tail(min(3, len(values))).mean())
+    top_rows = frame.nlargest(min(5, len(frame)), "predicted_cost")
+    return {
+        "row_count": len(frame),
+        "forecast_total": float(values.sum()),
+        "forecast_average": float(values.mean()),
+        "forecast_min": float(values.min()),
+        "forecast_max": float(values.max()),
+        "trend_percent": (
+            0.0 if first_average == 0 else (last_average - first_average) / first_average * 100
+        ),
+        "highest_label": str(top_rows.iloc[0]["label"]),
+        "highest_periods": [
+            {
+                "label": str(row["label"]),
+                "predicted_cost": float(row["predicted_cost"]),
+            }
+            for _, row in top_rows.iterrows()
+        ],
+    }
+
+
+def build_forecast_report(
+    forecast_rows: Iterable[dict],
+    *,
+    frequency: str,
+    model_version: str,
+    source_uri: str | None = None,
+    narrative: dict[str, str | list[str]] | None = None,
+    llm_status: str = "disabled",
+    llm_model: str | None = None,
+) -> tuple[bytes, str, dict[str, float | int | str]]:
+    frame = _forecast_frame(forecast_rows)
 
     values = frame["predicted_cost"].astype(float)
     total = float(values.sum())
@@ -80,51 +117,51 @@ def build_forecast_report(
     pdf.setTitle(f"PredML {frequency.title()} Cost Forecast Report")
     pdf.setAuthor("PredML Cost Forecaster")
     pdf.setFillColor(colors.HexColor("#152b4a"))
-    pdf.rect(0, height - 35 * 28.35, width, 35 * 28.35, fill=True, stroke=False)
+    pdf.rect(0, height - 35 * mm, width, 35 * mm, fill=True, stroke=False)
     pdf.setFillColor(colors.white)
     pdf.setFont("Helvetica-Bold", 22)
-    pdf.drawString(20 * 28.35, height - 20 * 28.35, "PredML Cost Forecast")
+    pdf.drawString(20 * mm, height - 20 * mm, "PredML Cost Forecast")
     pdf.setFont("Helvetica", 10)
-    pdf.drawString(20 * 28.35, height - 27 * 28.35, f"{frequency.title()} forecast | Model {model_version}")
+    pdf.drawString(20 * mm, height - 27 * mm, f"{frequency.title()} forecast | Model {model_version}")
 
-    y = height - 48 * 28.35
+    y = height - 48 * mm
     pdf.setFillColor(colors.HexColor("#172033"))
     pdf.setFont("Helvetica-Bold", 15)
-    pdf.drawString(20 * 28.35, y, "Executive Summary")
+    pdf.drawString(20 * mm, y, "Executive Summary")
     y -= 24
-    y = _wrap(pdf, summary, 20 * 28.35, y, width - 40 * 28.35)
+    y = _wrap(pdf, summary, 20 * mm, y, width - 40 * mm)
 
     y -= 20
     pdf.setFont("Helvetica-Bold", 12)
-    pdf.drawString(20 * 28.35, y, "Key Figures")
+    pdf.drawString(20 * mm, y, "Key Figures")
     y -= 28
     figures = [("Forecast total", _money(total)), ("Average period", _money(average)), ("Lowest period", _money(minimum)), ("Highest period", _money(maximum))]
-    card_width = (width - 50 * 28.35) / 2
-    card_height = 18 * 28.35
+    card_width = (width - 50 * mm) / 2
+    card_height = 18 * mm
     for index, (label, value) in enumerate(figures):
         column = index % 2
         row = index // 2
-        x = 20 * 28.35 + column * (card_width + 10 * 28.35)
-        card_y = y - row * (card_height + 5 * 28.35)
+        x = 20 * mm + column * (card_width + 10 * mm)
+        card_y = y - row * (card_height + 5 * mm)
         pdf.setFillColor(colors.HexColor("#f3f6fb"))
-        pdf.roundRect(x, card_y - card_height, card_width, card_height, 2 * 28.35, fill=True, stroke=False)
+        pdf.roundRect(x, card_y - card_height, card_width, card_height, 2 * mm, fill=True, stroke=False)
         pdf.setFillColor(colors.HexColor("#52627a"))
         pdf.setFont("Helvetica", 8)
-        pdf.drawString(x + 4 * 28.35, card_y - 6 * 28.35, label)
+        pdf.drawString(x + 4 * mm, card_y - 6 * mm, label)
         pdf.setFillColor(colors.HexColor("#172033"))
         pdf.setFont("Helvetica-Bold", 13)
-        pdf.drawString(x + 4 * 28.35, card_y - 13 * 28.35, value)
+        pdf.drawString(x + 4 * mm, card_y - 13 * mm, value)
 
     y -= 175
     pdf.setFillColor(colors.HexColor("#172033"))
     pdf.setFont("Helvetica-Bold", 12)
-    pdf.drawString(20 * 28.35, y, "Forecast Trend")
+    pdf.drawString(20 * mm, y, "Forecast Trend")
     y -= 18
 
-    chart_x = 20 * 28.35
-    chart_y = y - 48 * 28.35
-    chart_width = width - 40 * 28.35
-    chart_height = 48 * 28.35
+    chart_x = 20 * mm
+    chart_y = y - 48 * mm
+    chart_width = width - 40 * mm
+    chart_height = 48 * mm
     pdf.setFillColor(colors.white)
     pdf.setStrokeColor(colors.HexColor("#d5deeb"))
     pdf.rect(chart_x, chart_y, chart_width, chart_height, fill=True, stroke=True)
@@ -150,21 +187,67 @@ def build_forecast_report(
     y = chart_y - 34
     pdf.setFillColor(colors.HexColor("#172033"))
     pdf.setFont("Helvetica-Bold", 12)
-    pdf.drawString(20 * 28.35, y, "Highest Forecast Periods")
+    pdf.drawString(20 * mm, y, "Highest Forecast Periods")
     y -= 24
     pdf.setFont("Helvetica", 9)
     for _, row in top_rows.iterrows():
-        pdf.drawString(22 * 28.35, y, str(row["label"]))
-        pdf.drawRightString(width - 22 * 28.35, y, _money(float(row["predicted_cost"])))
+        pdf.drawString(22 * mm, y, str(row["label"]))
+        pdf.drawRightString(width - 22 * mm, y, _money(float(row["predicted_cost"])))
         y -= 18
 
     y -= 20
     pdf.setFont("Helvetica", 8)
     pdf.setFillColor(colors.HexColor("#52627a"))
-    pdf.drawString(20 * 28.35, y, f"Generated: {timestamp.strftime('%Y-%m-%d %H:%M UTC')}")
+    pdf.drawString(20 * mm, y, f"Generated: {timestamp.strftime('%Y-%m-%d %H:%M UTC')}")
+    llm_message = {
+        "success": "LLM narrative: Bedrock response validated.",
+        "fallback": "LLM narrative: deterministic fallback used.",
+        "disabled": "LLM narrative: Bedrock call disabled.",
+    }.get(llm_status, "LLM narrative: status unavailable.")
+    y -= 13
+    pdf.drawString(20 * mm, y, llm_message)
     if source_uri:
         y -= 16
-        _wrap(pdf, f"Source forecast: {source_uri}", 20 * 28.35, y, width - 40 * 28.35)
+        _wrap(pdf, f"Source forecast: {source_uri}", 20 * mm, y, width - 40 * mm)
+
+    if narrative:
+        pdf.showPage()
+        pdf.setFillColor(colors.HexColor("#152b4a"))
+        pdf.rect(0, height - 30 * mm, width, 30 * mm, fill=True, stroke=False)
+        pdf.setFillColor(colors.white)
+        pdf.setFont("Helvetica-Bold", 18)
+        pdf.drawString(20 * mm, height - 18 * mm, "AI-Generated Business Insights")
+        pdf.setFont("Helvetica", 9)
+        pdf.drawString(
+            20 * mm,
+            height - 24 * mm,
+            f"Bedrock model {llm_model or 'configured model'} | Validated response",
+        )
+
+        y = height - 42 * mm
+        sections = [
+            ("Executive Summary", [str(narrative["executive_summary"])]),
+            ("Trend Assessment", [str(narrative["trend_assessment"])]),
+            ("Management Attention", narrative["management_attention"]),
+            ("Recommended Actions", narrative["recommended_actions"]),
+            ("Assumptions and Caveats", narrative["assumptions_and_caveats"]),
+        ]
+        for heading, items in sections:
+            if y < 45:
+                pdf.showPage()
+                y = height - 25 * mm
+            pdf.setFillColor(colors.HexColor("#172033"))
+            pdf.setFont("Helvetica-Bold", 12)
+            pdf.drawString(20 * mm, y, heading)
+            y -= 18
+            pdf.setFillColor(colors.HexColor("#172033"))
+            pdf.setFont("Helvetica", 9)
+            for item in items:
+                y = _wrap(pdf, f"- {item}", 22 * mm, y, width - 44 * mm)
+                if y < 45:
+                    pdf.showPage()
+                    y = height - 25 * mm
+            y -= 8
 
     pdf.save()
     pdf_bytes = output.getvalue()
@@ -177,5 +260,6 @@ def build_forecast_report(
         "trend_percent": trend_pct,
         "highest_label": str(top_rows.iloc[0]["label"]),
         "generated_at": timestamp.isoformat(),
+        "llm_status": llm_status,
     }
     return pdf_bytes, report_name, metadata

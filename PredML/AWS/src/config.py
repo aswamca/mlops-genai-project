@@ -13,6 +13,11 @@ import fsspec
 
 
 AWS_REGION = os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "ap-southeast-2"))
+BEDROCK_ENABLED = os.environ.get("BEDROCK_ENABLED", "false").strip().lower() == "true"
+BEDROCK_REGION = os.environ.get("BEDROCK_REGION", AWS_REGION).strip()
+BEDROCK_REPORT_MODEL_ID = os.environ.get(
+    "BEDROCK_REPORT_MODEL_ID", "amazon.nova-lite-v1:0"
+).strip()
 S3_BUCKET = os.environ.get("S3_BUCKET", "").strip()
 S3_PREFIX = os.environ.get("S3_PREFIX", "").strip("/")
 if not S3_BUCKET:
