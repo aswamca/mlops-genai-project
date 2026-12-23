@@ -162,7 +162,9 @@ resource "aws_iam_role_policy" "api" {
           "${var.data_bucket_arn}/features/online/*",
           "${var.data_bucket_arn}/features/offline/*",
           "${var.data_bucket_arn}/input/product_master.json",
-          "${var.data_bucket_arn}/model-registry/*"
+          "${var.data_bucket_arn}/model-registry/*",
+          "${var.data_bucket_arn}/predictions/batch/forecast/*",
+          "${var.data_bucket_arn}/reports/forecast/*"
         ]
       },
       {
@@ -176,7 +178,8 @@ resource "aws_iam_role_policy" "api" {
               "features/offline/*",
               "input/*",
               "model-registry/*",
-              "predictions/batch/forecast/*"
+              "predictions/batch/forecast/*",
+              "reports/forecast/*"
             ]
           }
         }
@@ -184,7 +187,10 @@ resource "aws_iam_role_policy" "api" {
       {
         Effect   = "Allow"
         Action   = ["s3:PutObject"]
-        Resource = "${var.data_bucket_arn}/predictions/batch/forecast/*"
+        Resource = [
+          "${var.data_bucket_arn}/predictions/batch/forecast/*",
+          "${var.data_bucket_arn}/reports/forecast/*"
+        ]
       },
       {
         Effect   = "Allow"

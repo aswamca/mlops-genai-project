@@ -35,6 +35,10 @@ pipeline stage:
 
 The real-time API is implemented separately in `src/07_realtime_inference.py`.
 
+## Reporting and GenAI documentation
+
+- [Predictive ML to GenAI Business Report Implementation](docs/PREDICTIVE_ML_LLM_REPORT_IMPLEMENTATION.md)
+
 ## Repository structure
 
 ```text

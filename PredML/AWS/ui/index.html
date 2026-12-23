@@ -57,6 +57,7 @@
           <label>End date<input name="end" type="date" required></label>
         </div>
         <button type="submit">Run forecast</button>
+        <button type="button" id="generate-report" disabled>Generate PDF report</button>
       </form>
     </section>
     <section>
@@ -68,6 +69,8 @@
   <script>
     const statusBox = document.querySelector("#status");
     const resultBox = document.querySelector("#result");
+    const reportButton = document.querySelector("#generate-report");
+    let latestForecast = null;
 
     async function submitForm(form, path, makePayload) {
       const button = form.querySelector("button");
@@ -85,13 +88,16 @@
         if (!response.ok) {
           statusBox.textContent = `Request failed (${response.status}).`;
           statusBox.className = "error";
+          return null;
         } else {
           statusBox.textContent = "Request completed.";
+          return payload;
         }
       } catch (error) {
         statusBox.textContent = "Could not reach the API.";
         statusBox.className = "error";
         resultBox.textContent = String(error);
+        return null;
       } finally {
         button.disabled = false;
       }
@@ -108,11 +114,58 @@
 
     document.querySelector("#forecast-form").addEventListener("submit", event => {
       event.preventDefault();
+      reportButton.disabled = true;
       submitForm(event.currentTarget, "forecast", form => ({
         frequency: form.get("frequency"),
         start: form.get("start"),
         end: form.get("end")
-      }));
+      })).then(payload => {
+        if (payload) {
+          latestForecast = payload;
+          reportButton.disabled = false;
+        }
+      });
+    });
+
+    reportButton.addEventListener("click", async () => {
+      if (!latestForecast) return;
+      reportButton.disabled = true;
+      statusBox.textContent = "Generating business report...";
+      statusBox.className = "";
+      try {
+        const response = await fetch("/api/reports/forecast", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_uri: latestForecast.source_uri,
+            forecasts: latestForecast.forecasts,
+            frequency: latestForecast.frequency
+          })
+        });
+        if (!response.ok) throw new Error(`Report failed (${response.status}).`);
+        const blob = await response.blob();
+        const disposition = response.headers.get("Content-Disposition") || "";
+        const filenameMatch = disposition.match(/filename="([^"]+)"/);
+        const filename = filenameMatch ? filenameMatch[1] : "forecast-report.pdf";
+        const reportUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = reportUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(reportUrl);
+        const reportKey = response.headers.get("X-Report-S3-Key");
+        statusBox.textContent = reportKey
+          ? `Report generated and saved to S3: ${reportKey}`
+          : "Report generated.";
+      } catch (error) {
+        statusBox.textContent = "Could not generate the report.";
+        statusBox.className = "error";
+        resultBox.textContent = String(error);
+      } finally {
+        reportButton.disabled = false;
+      }
     });
   </script>
 </body>

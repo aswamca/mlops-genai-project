@@ -7,21 +7,26 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Literal
 
+import boto3
 import numpy as np
 import pandas as pd
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from config import (
+    AWS_REGION,
     FEATURE_COLUMNS,
     ONLINE_FILE,
     PRODUCT_MASTER_FILE,
     REGIONS,
+    S3_BUCKET,
     read_text,
     s3_exists,
 )
 from sagemaker_registry import SageMakerXGBoostModel, load_approved_model
+from forecast_report import build_forecast_report
 
 
 class RuntimeArtifacts:
@@ -157,6 +162,12 @@ class ForecastRequest(BaseModel):
     regions: list[str] | None = None
 
 
+class ForecastReportRequest(BaseModel):
+    source_uri: str | None = None
+    forecasts: list[dict[str, object]] | None = None
+    frequency: Literal["daily", "weekly", "monthly", "quarterly", "half", "yearly"] = "daily"
+
+
 @app.get("/")
 def root(request: Request) -> dict[str, object]:
     runtime: RuntimeArtifacts = request.app.state.runtime
@@ -195,11 +206,54 @@ def forecast(payload: ForecastRequest, request: Request) -> dict[str, object]:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
     rows = json.loads(result.to_json(orient="records", date_format="iso"))
+    source_uri = result.attrs.get("output_path")
     return {
         "frequency": payload.frequency,
         "row_count": len(rows),
+        "source_uri": source_uri,
         "forecasts": rows,
     }
+
+
+@app.post("/reports/forecast")
+def generate_forecast_report(payload: ForecastReportRequest, request: Request) -> Response:
+    try:
+        if payload.source_uri:
+            if not payload.source_uri.startswith(f"s3://{S3_BUCKET}/"):
+                raise HTTPException(status_code=400, detail="source_uri must be in the configured S3 bucket.")
+            frame = pd.read_csv(payload.source_uri)
+            forecast_rows = frame.to_dict(orient="records")
+        elif payload.forecasts:
+            forecast_rows = payload.forecasts
+        else:
+            raise HTTPException(status_code=400, detail="Provide source_uri or forecasts.")
+
+        pdf_bytes, report_name, metadata = build_forecast_report(
+            forecast_rows,
+            frequency=payload.frequency,
+            model_version=request.app.state.runtime.version,
+            source_uri=payload.source_uri,
+        )
+        report_key = f"reports/forecast/{report_name}"
+        boto3.client("s3", region_name=AWS_REGION).put_object(
+            Bucket=S3_BUCKET,
+            Key=report_key,
+            Body=pdf_bytes,
+            ContentType="application/pdf",
+            Metadata={key: str(value)[:1024] for key, value in metadata.items()},
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{report_name}"',
+                "X-Report-S3-Key": report_key,
+            },
+        )
+    except HTTPException:
+        raise
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.post("/predict", response_model=PredictResponse)

@@ -425,6 +425,7 @@ def forecast(
         print(f"  {label}: {total:,.2f}")
     print(f"\nGrand total ({start_date.date()} -> {end_date.date()}): "
           f"{aggregated['predicted_cost'].sum():,.2f}")
+    aggregated.attrs["output_path"] = output_path
     return aggregated
 
 
