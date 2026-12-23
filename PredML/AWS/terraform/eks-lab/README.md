@@ -50,7 +50,9 @@ destroy those shared resources. Its own state is stored at
      Find it from that same network with
      `(Invoke-RestMethod -Uri 'https://checkip.amazonaws.com').Trim()` in
      PowerShell, or search the web for "what is my IP". For example, if it
-     returns `203.0.113.10`, enter `203.0.113.10/32`. This address restricts
+     returns `203.0.113.10`, enter `203.0.113.10/32`. The Jenkins pipeline
+     removes whitespace from this value before validation, so spaces before,
+     after, or between address/CIDR characters are accepted. This address restricts
      both the ALB and the EKS public API. If Jenkins and your browser use
      different public IPs, the current pipeline configuration will not work
      for both; run them from the same network or update the allow-list design.

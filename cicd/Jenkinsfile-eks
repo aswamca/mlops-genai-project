@@ -9,22 +9,22 @@ pipeline {
         )
         string(
             name: 'PUBLIC_ACCESS_CIDR',
-            defaultValue: '',
-            description: 'Your current public IPv4 address with /32, for example 203.0.113.10/32'
+            defaultValue: '49.205.46.177/32',
+            description: 'Your public IPv4 address with /32; whitespace is removed automatically, e.g. 203.0.113.10/32'
         )
         string(
             name: 'APP_HOSTNAME',
-            defaultValue: '',
+            defaultValue: 'predml-forecasting-portal.predml-aswamca.work.gd',
             description: 'Hostname in an existing public Route 53 hosted zone, for example predml.example.com'
         )
         string(
             name: 'ROUTE53_ZONE_ID',
-            defaultValue: '',
+            defaultValue: 'Z03589421LZEBAG0HAPQJ',
             description: 'Existing public Route 53 hosted-zone ID for APP_HOSTNAME'
         )
         string(
             name: 'COGNITO_DOMAIN_PREFIX',
-            defaultValue: '',
+            defaultValue: 'predml-forecasting-portal',
             description: 'Globally unique Cognito hosted-UI prefix, e.g. predml-learning-aswamca'
         )
     }
@@ -52,6 +52,14 @@ pipeline {
         stage('Validate inputs and tools') {
             steps {
                 echo "========== STAGE: Validate inputs and tools =========="
+                script {
+                    def suppliedCidr = params.PUBLIC_ACCESS_CIDR ?: ''
+                    def normalizedCidr = suppliedCidr.replaceAll(/\s+/, '')
+                    if (normalizedCidr != suppliedCidr) {
+                        echo 'Whitespace removed from PUBLIC_ACCESS_CIDR.'
+                    }
+                    env.PUBLIC_ACCESS_CIDR = normalizedCidr
+                }
                 bat '''
                     @echo off
                     if "%PUBLIC_ACCESS_CIDR%"=="" exit /b 2
@@ -371,7 +379,7 @@ pipeline {
                         "S3_BUCKET_NAME=${bucket}",
                         "MODEL_PACKAGE_GROUP_NAME=${modelPackageGroup}",
                         "ACM_CERTIFICATE_ARN=${certArn}",
-                        "PUBLIC_CIDR=${params.PUBLIC_ACCESS_CIDR}",
+                        "PUBLIC_CIDR=${env.PUBLIC_ACCESS_CIDR}",
                         "APP_HOST=${params.APP_HOSTNAME}",
                         "COGNITO_USER_POOL_ARN=${cognitoUserPoolArn}",
                         "COGNITO_CLIENT_ID=${cognitoClientId}",

@@ -1,6 +1,7 @@
 $ErrorActionPreference = "Stop"
 
-$parts = $env:PUBLIC_ACCESS_CIDR.Split("/")
+$publicAccessCidr = $env:PUBLIC_ACCESS_CIDR -replace '\s', ''
+$parts = $publicAccessCidr.Split("/")
 if ($parts.Length -ne 2 -or $parts[1] -ne "32") {
     throw "PUBLIC_ACCESS_CIDR must be a single IPv4 address ending in /32."
 }
