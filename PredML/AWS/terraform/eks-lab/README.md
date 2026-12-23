@@ -110,9 +110,11 @@ To pause the EKS control plane, worker, and NAT Gateway while keeping the rest
 of the Terraform stack, select `destroy-eks-nat-plan` first. Review the saved
 plan. When ready to remove them, run `destroy-eks-nat`; Jenkins verifies the
 plan contains only EKS cluster/node-group/OIDC-provider and IRSA deletions,
-and NAT Gateway/EIP deletions. It then removes the Ingress/controller and
-applies the plan. The VPC, subnets, internet gateway, cluster/node IAM roles,
-Cognito, ACM, Route 53, and ECR resources remain. Private subnets lose outbound
+and NAT Gateway/EIP deletions. It then removes the Ingress, waits for the
+AWS ALB to be deleted, removes the controller, and applies the plan. If the
+ALB remains after 15 minutes, Jenkins stops before applying the Terraform
+plan. The VPC, subnets, internet gateway, cluster/node IAM roles, Cognito,
+ACM, Route 53, and ECR resources remain. Private subnets lose outbound
 internet access; the private route may remain in a blackhole state pointing to
 the deleted NAT Gateway until a later `deploy` recreates the gateway and
 updates the route. Remaining resources may still incur charges. The Route 53

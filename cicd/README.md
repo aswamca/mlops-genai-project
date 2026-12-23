@@ -352,10 +352,11 @@ The pipeline prints plain-text stage banners in the build console; no color
 plugin is required.
 Select `destroy-eks-nat-plan` to plan removal of only the EKS cluster and NAT
 Gateway/EIP; it does not apply the plan. `destroy-eks-nat` creates and applies
-that same selective plan after verifying it contains no out-of-scope changes
-and removing the Kubernetes Ingress and controller. `deploy` applies the
-deployment plan and continues with the application deployment; `destroy`
-removes the stack's Terraform-managed resources. Selective destruction leaves
+that same selective plan after verifying it contains no out-of-scope changes,
+removing the Kubernetes Ingress, verifying the AWS ALB is deleted, and
+removing the controller. `deploy` applies the deployment plan and continues
+with the application deployment; `destroy` removes the stack's
+Terraform-managed resources. Selective destruction leaves
 the VPC, subnets, internet gateway, cluster/node IAM roles, Cognito, ACM, Route
 53, and ECR resources in place. It removes the EKS cluster's OIDC provider and
 IRSA roles, as well as the NAT Gateway/EIP, and removes the private route to
